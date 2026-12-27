@@ -76,7 +76,7 @@ const FILTER_OPTIONS: Array<{
 ];
 
 const TRACK_COUNTS: TrackCountOption[] = [5, 10, 15];
-const TIMER_OPTIONS: TimerOption[] = [15, 20, 30];
+const TIMER_OPTIONS: TimerOption[] = [15, 20, 30, 40];
 
 export function ConfigScreen({
   config,
@@ -603,7 +603,7 @@ export function ConfigScreen({
                 </h2>
               </div>
               <div
-                className="grid grid-cols-3 gap-2 rounded-xl border border-white/[0.08] bg-[#14161B] p-1.5"
+                className="grid grid-cols-4 gap-2 rounded-xl border border-white/[0.08] bg-[#14161B] p-1.5"
                 role="radiogroup"
                 aria-label="Chrono par piste"
               >
@@ -615,6 +615,7 @@ export function ConfigScreen({
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      data-testid={`timer-${sec}`}
                       onClick={() =>
                         onChangeConfig({ ...config, timerSeconds: sec })
                       }

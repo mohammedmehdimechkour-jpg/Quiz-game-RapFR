@@ -8,6 +8,7 @@ const SILENT_UNLOCK_WAV =
 export interface SingleAudioController {
   currentUrl: string | null;
   isPlaying: boolean;
+  isLooping: boolean;
   currentTime: number;
   duration: number;
   volume: number;
@@ -15,7 +16,8 @@ export interface SingleAudioController {
   autoplayBlocked: boolean;
   audioError: string | null;
   unlockAudio: () => void;
-  playTrack: (url: string, autoPlay?: boolean) => void;
+  playTrack: (url: string, autoPlay?: boolean, loop?: boolean) => void;
+  setLoop: (loop: boolean) => void;
   togglePlayPause: () => void;
   stopAudio: () => void;
   setVolume: (value: number) => void;
@@ -28,9 +30,11 @@ export function useSingleAudio(): SingleAudioController {
   const lastUrlRef = useRef<string | null>(null);
   const playSessionIdRef = useRef<number>(0);
   const isMutedRef = useRef<boolean>(false);
+  const loopRef = useRef<boolean>(false);
 
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isLooping, setIsLooping] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(30);
   const [volume, setVolumeState] = useState(0.75);
@@ -77,6 +81,17 @@ export function useSingleAudio(): SingleAudioController {
 
     const handleEnded = () => {
       if (isSilentUnlock()) return;
+      // Fallback loop restart in case a browser fires `ended` while looping is active
+      if (loopRef.current && audio.src) {
+        audio.currentTime = 0;
+        const promise = audio.play();
+        if (promise !== undefined) {
+          promise.catch(() => {
+            setIsPlaying(false);
+          });
+        }
+        return;
+      }
       setIsPlaying(false);
       setCurrentTime(audio.duration || 30);
     };
@@ -114,7 +129,10 @@ export function useSingleAudio(): SingleAudioController {
     const audio = audioRef.current;
     playSessionIdRef.current += 1;
     lastUrlRef.current = null;
+    loopRef.current = false;
+    setIsLooping(false);
     if (!audio) return;
+    audio.loop = false;
     audio.pause();
     audio.currentTime = 0;
     audio.removeAttribute('src');
@@ -123,6 +141,15 @@ export function useSingleAudio(): SingleAudioController {
     setCurrentTime(0);
     setAutoplayBlocked(false);
     setAudioError(null);
+  }, []);
+
+  const setLoop = useCallback((loop: boolean) => {
+    loopRef.current = loop;
+    setIsLooping(loop);
+    const audio = audioRef.current;
+    if (audio && audio.src !== SILENT_UNLOCK_WAV) {
+      audio.loop = loop;
+    }
   }, []);
 
   // Must be invoked synchronously inside a click handler ("Lancer la partie", "Piste suivante", etc.)
@@ -136,6 +163,7 @@ export function useSingleAudio(): SingleAudioController {
     const prevMuted = isMutedRef.current;
     try {
       audio.removeAttribute('crossorigin');
+      audio.loop = false;
       audio.muted = true;
       audio.src = SILENT_UNLOCK_WAV;
       const promise = audio.play();
@@ -159,16 +187,19 @@ export function useSingleAudio(): SingleAudioController {
     }
   }, []);
 
-  const playTrack = useCallback((url: string, autoPlay = true) => {
+  const playTrack = useCallback((url: string, autoPlay = true, loop = false) => {
     const audio = audioRef.current;
     if (!audio || !url) return;
 
     const sessionId = ++playSessionIdRef.current;
     lastUrlRef.current = url;
+    loopRef.current = loop;
+    setIsLooping(loop);
 
     // Guarantee single track playback: pause, reset, and reload source cleanly without crossOrigin
     audio.pause();
     audio.removeAttribute('crossorigin');
+    audio.loop = loop;
     audio.muted = isMutedRef.current;
     audio.currentTime = 0;
     setCurrentTime(0);
@@ -211,13 +242,14 @@ export function useSingleAudio(): SingleAudioController {
 
     const targetUrl = lastUrlRef.current;
     if ((!audio.src || audio.src === SILENT_UNLOCK_WAV) && targetUrl) {
-      playTrack(targetUrl, true);
+      playTrack(targetUrl, true, loopRef.current);
       return;
     }
     if (!audio.src) return;
 
       if (audio.paused) {
         const sessionId = ++playSessionIdRef.current;
+        audio.loop = loopRef.current;
         audio.muted = isMutedRef.current;
         if (audio.ended) {
           audio.currentTime = 0;
@@ -238,7 +270,7 @@ export function useSingleAudio(): SingleAudioController {
               if (name === 'NotAllowedError') {
                 setAutoplayBlocked(true);
               } else if (targetUrl) {
-                playTrack(targetUrl, true);
+                playTrack(targetUrl, true, loopRef.current);
               }
             });
         }
@@ -284,6 +316,7 @@ export function useSingleAudio(): SingleAudioController {
   return {
     currentUrl,
     isPlaying,
+    isLooping,
     currentTime,
     duration,
     volume,
@@ -292,6 +325,7 @@ export function useSingleAudio(): SingleAudioController {
     audioError,
     unlockAudio,
     playTrack,
+    setLoop,
     togglePlayPause,
     stopAudio,
     setVolume,

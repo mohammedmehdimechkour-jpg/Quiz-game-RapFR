@@ -239,13 +239,18 @@ export function DuelGamePlayScreen({
     setBuzzFeedback(null);
     setCurrentOutcome(null);
 
-    audio.playTrack(currentTrack.previewUrl, true);
+    audio.playTrack(currentTrack.previewUrl, true, true);
 
     return () => {
       clearQcmTimers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roundIndex, currentTrack?.trackId]);
+
+  const { setLoop } = audio;
+  useEffect(() => {
+    setLoop(phase === 'guessing');
+  }, [phase, setLoop]);
 
   // Main round countdown loop
   useEffect(() => {
@@ -1014,6 +1019,11 @@ export function DuelGamePlayScreen({
                 }}
               />
             </div>
+            {isUrgent && (
+              <span className="mt-1 text-[11px] font-semibold text-rose-400">
+                Temps presque écoulé
+              </span>
+            )}
           </div>
 
           {/* Player 2 Score */}

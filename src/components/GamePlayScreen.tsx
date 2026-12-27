@@ -180,8 +180,8 @@ export function GamePlayScreen({
     setCoverFailed(false);
     setCurrentOutcome(null);
 
-    // Play current track automatically via single HTML5 Audio controller
-    audio.playTrack(currentTrack.previewUrl, true);
+    // Play current track automatically via single HTML5 Audio controller (loop while guessing for 40s rounds)
+    audio.playTrack(currentTrack.previewUrl, true, true);
 
     if (config.answerMode === 'free') {
       window.setTimeout(() => {
@@ -194,6 +194,11 @@ export function GamePlayScreen({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roundIndex, currentTrack?.trackId]);
+
+  const { setLoop } = audio;
+  useEffect(() => {
+    setLoop(phase === 'guessing');
+  }, [phase, setLoop]);
 
   // Keep latest found state in a ref so timer expiration reads exact values without restarting the timer
   const foundRef = useRef({

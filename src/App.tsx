@@ -15,7 +15,12 @@ import {
   loadTracksForSession,
 } from './game/itunesClient';
 import { normalizeRoomCode } from './game/salonProtocol';
-import { getPartStats, recordPartResult } from './game/storage';
+import {
+  getPartStats,
+  loadSavedTimerSeconds,
+  recordPartResult,
+  saveTimerSeconds,
+} from './game/storage';
 import {
   DuelRoundOutcome,
   GameConfig,
@@ -59,7 +64,14 @@ export default function App() {
     }
     return 'home';
   });
-  const [config, setConfig] = useState<GameConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<GameConfig>(() => ({
+    ...DEFAULT_CONFIG,
+    timerSeconds: loadSavedTimerSeconds(DEFAULT_CONFIG.timerSeconds),
+  }));
+
+  useEffect(() => {
+    saveTimerSeconds(config.timerSeconds);
+  }, [config.timerSeconds]);
   const [statsByPart, setStatsByPart] = useState<Record<string, PartStats>>(
     () => loadAllPartStats()
   );

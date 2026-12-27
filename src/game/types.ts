@@ -9,7 +9,7 @@ export type ArtistFilterMode =
 export type AnswerMode = 'free' | 'qcm';
 
 export type TrackCountOption = 5 | 10 | 15;
-export type TimerOption = 15 | 20 | 30;
+export type TimerOption = 15 | 20 | 30 | 40;
 
 export type ScreenView =
   | 'home'

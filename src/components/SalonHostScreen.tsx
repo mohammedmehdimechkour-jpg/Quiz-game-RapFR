@@ -138,6 +138,7 @@ export function SalonHostScreen({
   // Destructure stable audio methods so effects/callbacks never re-run on timeupdate ticks
   const {
     playTrack,
+    setLoop,
     stopAudio,
     unlockAudio,
     togglePlayPause,
@@ -575,8 +576,9 @@ export function SalonHostScreen({
       setPhase('guessing');
 
       // Strictly Host-only single audio playback using the exact same previewUrl pipeline as Solo
+      // Loop preview cleanly during guessing so 40s rounds continue playing seamlessly past 0:30
       if (track.previewUrl) {
-        playTrack(track.previewUrl, true);
+        playTrack(track.previewUrl, true, true);
       }
 
       for (const p of currentPlayers) {
@@ -736,7 +738,7 @@ export function SalonHostScreen({
   const handleHostPlayPause = useCallback(() => {
     if (!currentTrack?.previewUrl) return;
     if (audio.autoplayBlocked || !audio.currentUrl) {
-      playTrack(currentTrack.previewUrl, true);
+      playTrack(currentTrack.previewUrl, true, phaseRef.current === 'guessing');
       return;
     }
     togglePlayPause();
@@ -747,6 +749,11 @@ export function SalonHostScreen({
     playTrack,
     togglePlayPause,
   ]);
+
+  // Keep audio looping active only while players are guessing (e.g. 40s rounds looping 30s iTunes preview)
+  useEffect(() => {
+    setLoop(phase === 'guessing');
+  }, [phase, setLoop]);
 
   // Authoritative Host countdown timer (decoupled from audio/player state!)
   useEffect(() => {
@@ -1397,8 +1404,12 @@ export function SalonHostScreen({
             ) : (
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between">
-                  <span className="text-xs font-medium text-zinc-400">
-                    Temps restant
+                  <span
+                    className={`text-xs font-medium ${
+                      timeLeft <= 5 ? 'font-semibold text-rose-400' : 'text-zinc-400'
+                    }`}
+                  >
+                    {timeLeft <= 5 ? 'Temps presque écoulé' : 'Temps restant'}
                   </span>
                   <span
                     data-testid="host-timer"
@@ -1433,14 +1444,21 @@ export function SalonHostScreen({
             )}
 
             {/* Host Audio Player Bar */}
-            <div className="rounded-xl border border-white/[0.08] bg-[#0D0F13] p-3.5">
+            <div
+              data-looping={audio.isLooping ? 'true' : 'false'}
+              className="rounded-xl border border-white/[0.08] bg-[#0D0F13] p-3.5"
+            >
               {audio.autoplayBlocked && (
                 <button
                   type="button"
                   data-testid="host-activate-audio"
                   onClick={() => {
                     if (currentTrack?.previewUrl) {
-                      playTrack(currentTrack.previewUrl, true);
+                      playTrack(
+                        currentTrack.previewUrl,
+                        true,
+                        phaseRef.current === 'guessing'
+                      );
                     } else {
                       handleHostPlayPause();
                     }
@@ -1458,7 +1476,13 @@ export function SalonHostScreen({
                   {currentTrack?.previewUrl && (
                     <button
                       type="button"
-                      onClick={() => playTrack(currentTrack.previewUrl, true)}
+                      onClick={() =>
+                        playTrack(
+                          currentTrack.previewUrl,
+                          true,
+                          phaseRef.current === 'guessing'
+                        )
+                      }
                       className="shrink-0 cursor-pointer font-semibold text-amber-300 hover:text-amber-200"
                     >
                       Réessayer

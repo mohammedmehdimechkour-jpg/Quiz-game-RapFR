@@ -1,6 +1,8 @@
-import { PartStats } from './types';
+import { PartStats, TimerOption } from './types';
 
 const STORAGE_KEY = 'quiz_game_part_stats_v1';
+const TIMER_STORAGE_KEY = 'quiz_game_timer_seconds_v1';
+const VALID_TIMER_OPTIONS: readonly TimerOption[] = [15, 20, 30, 40];
 
 const DEFAULT_STATS: PartStats = {
   bestScore: 0,
@@ -49,4 +51,28 @@ export function recordPartResult(partId: string, score: number): PartStats {
     }
   }
   return updated;
+}
+
+export function loadSavedTimerSeconds(fallback: TimerOption = 20): TimerOption {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return fallback;
+  }
+  try {
+    const raw = window.localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = Number.parseInt(raw, 10) as TimerOption;
+    return VALID_TIMER_OPTIONS.includes(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveTimerSeconds(seconds: TimerOption): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (!VALID_TIMER_OPTIONS.includes(seconds)) return;
+  try {
+    window.localStorage.setItem(TIMER_STORAGE_KEY, String(seconds));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
 }

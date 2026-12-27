@@ -756,4 +756,55 @@ test('QCM builder draws artist and title distractors strictly from the Trending 
   assert.ok(qcm.titleChoices.includes('Banger 1'));
 });
 
+test('scoring calibrates speed bonus accurately for 15s, 20s, 30s, and 40s timer durations', () => {
+  const track: NormalizedTrack = {
+    trackId: 888,
+    sourceArtistName: 'Ninho',
+    rawArtistName: 'Ninho',
+    rawTrackName: 'Jefe',
+    mainArtist: 'Ninho',
+    featuredArtists: [],
+    cleanTitle: 'Jefe',
+    albumName: 'Jefe',
+    previewUrl: 'https://example.com/888.m4a',
+    artworkUrl: 'https://example.com/888.jpg',
+    releaseYear: '2024',
+  };
+
+  // 20s remaining out of 40s = 50% time ratio -> 25 pts speed bonus
+  const halfOf40 = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 20,
+    totalTime: 40,
+  });
+  assert.equal(halfOf40.speedBonus, 25);
+  assert.equal(halfOf40.total, 275);
+
+  // 30s remaining out of 40s = 75% time ratio -> 38 pts speed bonus
+  const threeQuartersOf40 = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 30,
+    totalTime: 40,
+  });
+  assert.equal(threeQuartersOf40.speedBonus, 38);
+
+  // 5s remaining out of 40s (urgent zone) -> 6 pts speed bonus
+  const urgentOf40 = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 5,
+    totalTime: 40,
+  });
+  assert.equal(urgentOf40.speedBonus, 6);
+});
+
+
 

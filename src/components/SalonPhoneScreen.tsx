@@ -678,10 +678,17 @@ export function SalonPhoneScreen({
           >
             {/* Round Number & Synced Timer */}
             <div className="rounded-2xl border border-white/10 bg-[#14161B] p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="font-mono text-xs font-semibold text-zinc-300">
-                  Manche {activeRound.roundIndex + 1} / {activeRound.totalRounds}
-                </span>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-zinc-300">
+                    Manche {activeRound.roundIndex + 1} / {activeRound.totalRounds}
+                  </span>
+                  {activeRound.timeLeft <= 5 && (
+                    <span className="text-[11px] font-semibold text-rose-400">
+                      · Temps presque écoulé
+                    </span>
+                  )}
+                </div>
                 <span
                   data-testid="phone-timer"
                   className={`font-mono text-lg font-bold tabular-nums ${
