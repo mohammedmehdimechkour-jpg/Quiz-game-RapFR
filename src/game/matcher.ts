@@ -7,7 +7,14 @@ import { DifficultyLevel, NormalizedTrack } from './types';
 export const ARTIST_ALIASES: Record<string, string[]> = {
   'La Mano 1.9': ['lamano', 'la mano', 'lamano19', 'la mano 19', 'la mano 1.9'],
   'Le Crime': ['lecrime', 'le crime'],
-  'Bello & Dallas': ['bello et dallas', 'bello dallas', 'bello&dallas', 'bellodallas'],
+  'Bello & Dallas': [
+    'bello et dallas',
+    'bello & dallas',
+    'bello dallas',
+    'belloetdallas',
+    'bello&dallas',
+    'bellodallas',
+  ],
   Gims: ['maitre gims', 'maitregims', 'gims', 'm gims'],
   Ven1: ['ven 1', 'ven1', 'ven un'],
   Saïf: ['saif', 'saïf'],

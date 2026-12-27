@@ -7,7 +7,7 @@ import { ArtistCatalogEntry, NormalizedTrack, RawItunesItem } from './types';
 
 const PROTECTED_GROUPS: Array<{ pattern: RegExp; token: string; canonical: string }> = [
   {
-    pattern: /\bbello\s*(?:&|et)\s*dallas\b/gi,
+    pattern: /\bbello(?:\s*(?:&|et|,|x|\+)?\s*|et)dallas\b/gi,
     token: '__BELLO_DALLAS__',
     canonical: 'Bello & Dallas',
   },
@@ -17,6 +17,24 @@ const PROTECTED_GROUPS: Array<{ pattern: RegExp; token: string; canonical: strin
     canonical: 'Triangle des Bermudes',
   },
 ];
+
+/**
+ * Returns true if the given artist name (lowercased, accent-stripped)
+ * contains both "bello" and "dallas" regardless of separator (&, et, ,, x, space, or joined).
+ */
+export function isBelloDallasArtistName(input: string): boolean {
+  if (!input) return false;
+  const asciiLower = input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return asciiLower.includes('bello') && asciiLower.includes('dallas');
+}
+
+function isExactBelloDallasCanonical(input: string): boolean {
+  const compact = normalizeCompact(input);
+  return compact === 'bellodallas' || compact === 'belloetdallas';
+}
 
 export function normalizeText(input: string): string {
   return input
@@ -66,9 +84,9 @@ export function matchesGroupBArtist(rawArtistName: string, requestedName: string
   const normReq = normalizeText(requestedName);
   if (!normArtist || !normReq) return false;
 
-  // Special case: "Bello & Dallas" might appear as "Bello et Dallas" or "Bello & Dallas"
-  if (normReq === 'bello & dallas') {
-    return /\bbello\s*(?:&|et)\s*dallas\b/.test(normArtist);
+  // Special case: Bello & Dallas duo — accept any artistName containing both "bello" and "dallas"
+  if (isBelloDallasArtistName(requestedName)) {
+    return isBelloDallasArtistName(rawArtistName);
   }
 
   // Word-boundary check so short names like "SCH", "PNL", "SDM", "PLK", "MHD", "Zola"
@@ -241,7 +259,9 @@ export function parseItunesTracksForArtist(
       const entryCompact = normalizeCompact(artistEntry.name);
       const isSameAsEntry =
         firstCompact === entryCompact ||
-        (entryCompact === 'gims' && firstCompact === 'maitregims');
+        (entryCompact === 'gims' && firstCompact === 'maitregims') ||
+        (isExactBelloDallasCanonical(artistEntry.name) &&
+          isExactBelloDallasCanonical(artistNameParts[0]));
 
       if (isSameAsEntry) {
         mainArtist = artistEntry.name;
@@ -356,6 +376,9 @@ export function filterStrictTrendingRapFrTracks(
   const allowedCompactSet = new Set(
     allowedArtistNames.map((name) => normalizeCompact(name)).filter(Boolean)
   );
+  const allowsBelloDallas = allowedArtistNames.some((name) =>
+    isBelloDallasArtistName(name)
+  );
 
   const filtered = tracks.filter((track) => {
     if (!track.previewUrl || !/^https?:\/\//i.test(track.previewUrl)) {
@@ -365,7 +388,10 @@ export function filterStrictTrendingRapFrTracks(
       return false;
     }
     const mainCompact = normalizeCompact(track.mainArtist);
-    if (!mainCompact || !allowedCompactSet.has(mainCompact)) {
+    const matchesAllowed =
+      (mainCompact && allowedCompactSet.has(mainCompact)) ||
+      (allowsBelloDallas && isExactBelloDallasCanonical(track.mainArtist));
+    if (!matchesAllowed) {
       return false;
     }
     return true;

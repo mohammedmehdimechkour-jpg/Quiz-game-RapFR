@@ -15,6 +15,7 @@ import {
   buildSearchRankLookup,
   dedupeNormalizedTracks,
   filterStrictTrendingRapFrTracks,
+  isBelloDallasArtistName,
   normalizeCompact,
   parseItunesTracksForArtist,
   parseTrendingRapFrTracksForArtist,
@@ -37,6 +38,7 @@ export const ITUNES_CATALOG_LIMIT = 200;
 const SESSION_CACHE_PREFIX = 'quiz_game_itunes_v2_';
 const TRENDING_CACHE_KEY = '__trending_rapfr_2024_v3__';
 const TRENDING_ARTIST_CACHE_PREFIX = 'tr_rapfr_2024_v3_';
+const BELLO_DALLAS_CACHE_PURGE_MARKER = 'quiz_game_bello_dallas_cache_purged_v1';
 const LEGACY_CACHE_PREFIXES = ['quiz_game_itunes_v1_'];
 const LEGACY_TRENDING_CACHE_KEYS = [
   '__trending_tiktok_fr_v1__',
@@ -44,6 +46,13 @@ const LEGACY_TRENDING_CACHE_KEYS = [
 ];
 const memoryCache = new Map<string, NormalizedTrack[]>();
 let legacyCachesPurged = false;
+
+export const BELLO_DALLAS_SEARCH_QUERIES: readonly string[] = [
+  'Bello & Dallas',
+  'Bello et Dallas',
+  'Bello Dallas',
+  'Belloetdallas',
+];
 
 export function buildItunesUrl(
   artist: ArtistCatalogEntry,
@@ -66,6 +75,66 @@ export function buildItunesPopularitySearchUrl(
   )}&entity=song&attribute=artistTerm&country=FR&limit=${limit}`;
 }
 
+export function buildItunesArtistSearchUrl(term: string, limit = 10): string {
+  return `https://itunes.apple.com/search?term=${encodeURIComponent(
+    term
+  )}&entity=musicArtist&country=FR&limit=${limit}`;
+}
+
+export function buildItunesArtistLookupUrl(
+  artistId: number,
+  limit = ITUNES_CATALOG_LIMIT
+): string {
+  return `https://itunes.apple.com/lookup?id=${encodeURIComponent(
+    String(artistId)
+  )}&entity=song&country=FR&limit=${limit}`;
+}
+
+export function buildItunesSongSearchUrl(
+  term: string,
+  limit = ITUNES_CATALOG_LIMIT
+): string {
+  return `https://itunes.apple.com/search?term=${encodeURIComponent(
+    term
+  )}&entity=song&country=FR&limit=${limit}`;
+}
+
+/**
+ * Clears ONLY the Bello & Dallas cache keys (and the Trending aggregate pool that may
+ * have cached a missing Bello & Dallas entry) without touching any other artist's cache.
+ */
+export function clearBelloDallasSessionCache(): void {
+  for (const key of Array.from(memoryCache.keys())) {
+    if (
+      key.toLowerCase().includes('bello') ||
+      key === TRENDING_CACHE_KEY
+    ) {
+      memoryCache.delete(key);
+    }
+  }
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (!k) continue;
+      const lower = k.toLowerCase();
+      if (
+        k.startsWith(SESSION_CACHE_PREFIX) &&
+        (lower.includes('bello') ||
+          k === `${SESSION_CACHE_PREFIX}${TRENDING_CACHE_KEY}`)
+      ) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) {
+      window.sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function purgeLegacySessionCachesOnce(): void {
   if (legacyCachesPurged) return;
   legacyCachesPurged = true;
@@ -75,6 +144,10 @@ function purgeLegacySessionCachesOnce(): void {
   }
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
+    if (!window.sessionStorage.getItem(BELLO_DALLAS_CACHE_PURGE_MARKER)) {
+      clearBelloDallasSessionCache();
+      window.sessionStorage.setItem(BELLO_DALLAS_CACHE_PURGE_MARKER, '1');
+    }
     const keysToDelete: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i++) {
       const k = window.sessionStorage.key(i);
@@ -197,6 +270,74 @@ async function fetchItunesRaw(url: string, timeoutMs = 9000): Promise<RawItunesI
 }
 
 /**
+ * Special resilient fetcher for the "Bello & Dallas" duo whose iTunes artistName
+ * ("Bello&Dallas") differs from display spelling and fails standard song search.
+ * 1. Tries multiple queries via `entity=musicArtist` -> `lookup?id={artistId}&entity=song&limit=200`
+ * 2. Falls back to direct `search?term=...&entity=song&limit=200` across the same queries.
+ */
+export async function fetchBelloDallasRawItems(
+  artist: ArtistCatalogEntry,
+  fetcher: (url: string, timeoutMs?: number) => Promise<RawItunesItem[]> = fetchItunesRaw
+): Promise<RawItunesItem[]> {
+  const triedArtistIds = new Set<number>();
+
+  // Strategy 1: Resolve artistId via entity=musicArtist then lookup?id={artistId}&entity=song&limit=200
+  for (const query of BELLO_DALLAS_SEARCH_QUERIES) {
+    try {
+      const artistSearchUrl = buildItunesArtistSearchUrl(query, 10);
+      const artistResults = await fetcher(artistSearchUrl, 8000);
+      const matchingArtists = artistResults.filter(
+        (item) =>
+          typeof item.artistId === 'number' &&
+          typeof item.artistName === 'string' &&
+          isBelloDallasArtistName(item.artistName)
+      );
+
+      for (const candidate of matchingArtists) {
+        const artistId = candidate.artistId;
+        if (!artistId || triedArtistIds.has(artistId)) continue;
+        triedArtistIds.add(artistId);
+
+        try {
+          const lookupUrl = buildItunesArtistLookupUrl(
+            artistId,
+            ITUNES_CATALOG_LIMIT
+          );
+          const lookupItems = await fetcher(lookupUrl, 9000);
+          const validSongs = parseItunesTracksForArtist(lookupItems, artist);
+          if (validSongs.length > 0) {
+            return lookupItems;
+          }
+        } catch {
+          // Try next matching artist ID
+        }
+      }
+    } catch {
+      // Try next query variant
+    }
+  }
+
+  // Strategy 2: Fallback direct search?entity=song&limit=200 across all query variants
+  for (const query of BELLO_DALLAS_SEARCH_QUERIES) {
+    try {
+      const songSearchUrl = buildItunesSongSearchUrl(
+        query,
+        ITUNES_CATALOG_LIMIT
+      );
+      const searchItems = await fetcher(songSearchUrl, 9000);
+      const validSongs = parseItunesTracksForArtist(searchItems, artist);
+      if (validSongs.length > 0) {
+        return searchItems;
+      }
+    } catch {
+      // Try next fallback query
+    }
+  }
+
+  return [];
+}
+
+/**
  * Fetches full artist discography (limit=200) and, for Group A artists, fetches
  * iTunes Search relevance order (limit=200) in parallel to accurately rank hits vs deep cuts.
  */
@@ -206,6 +347,11 @@ async function fetchArtistRawWithPopularityRef(
   rawItems: RawItunesItem[];
   searchRankLookup?: SearchRankLookup;
 }> {
+  if (isBelloDallasArtistName(artist.name)) {
+    const rawItems = await fetchBelloDallasRawItems(artist);
+    return { rawItems };
+  }
+
   const mainUrl = buildItunesUrl(artist, ITUNES_CATALOG_LIMIT);
 
   if (artist.group === 'A' && artist.itunesId) {

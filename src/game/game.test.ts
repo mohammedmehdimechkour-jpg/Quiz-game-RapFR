@@ -1614,4 +1614,192 @@ test('QCM builder in Legend mode prioritizes same-album deep-cut distractors fro
   }
 });
 
+test('Bello & Dallas multi-query iTunes lookup, separator-agnostic filtering, duo protection, and free-text aliases', async () => {
+  const {
+    BELLO_DALLAS_SEARCH_QUERIES,
+    fetchBelloDallasRawItems,
+  } = await import('./itunesClient');
+  const { isBelloDallasArtistName } = await import('./itunesParser');
+
+  // 1. Entry exists in both main catalog and Trending TikTok FR
+  const catalogEntry = ARTISTS_CATALOG.find((a) => isBelloDallasArtistName(a.name));
+  const trendingEntry = TRENDING_TIKTOK_FR_CATALOG.find((a) =>
+    isBelloDallasArtistName(a.name)
+  );
+  assert.ok(catalogEntry, 'Bello & Dallas must exist in ARTISTS_CATALOG');
+  assert.ok(trendingEntry, 'Bello & Dallas must exist in TRENDING_TIKTOK_FR_CATALOG');
+
+  // 2. All 4 required search queries exist in exact order
+  assert.deepEqual([...BELLO_DALLAS_SEARCH_QUERIES], [
+    'Bello & Dallas',
+    'Bello et Dallas',
+    'Bello Dallas',
+    'Belloetdallas',
+  ]);
+
+  // 3. Separator-agnostic matching accepts all Bello+Dallas variants and rejects partial matches
+  const acceptedNames = [
+    'Bello&Dallas',
+    'Bello & Dallas',
+    'Bello et Dallas',
+    'Bello, Dallas',
+    'Bello x Dallas',
+    'Bello Dallas',
+    'Belloetdallas',
+    'BELLO ET DALLAS',
+    'Bello&Dallas & Ninho',
+  ];
+  for (const name of acceptedNames) {
+    assert.equal(
+      matchesGroupBArtist(name, 'Bello & Dallas'),
+      true,
+      `Expected "${name}" to match Bello & Dallas`
+    );
+    assert.equal(
+      matchesGroupBArtist(name, 'Bello et Dallas'),
+      true,
+      `Expected "${name}" to match Bello et Dallas`
+    );
+  }
+
+  for (const rejected of ['El Bello', 'Dallas', 'Lucio Dalla', 'Calogero']) {
+    assert.equal(
+      matchesGroupBArtist(rejected, 'Bello & Dallas'),
+      false,
+      `Expected "${rejected}" to be rejected`
+    );
+  }
+
+  // 4. Duo is never split on &, et, ,, x, space, or joined — real feats are still extracted
+  assert.deepEqual(splitArtistList('Bello&Dallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Bello et Dallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Bello, Dallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Bello x Dallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Bello Dallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Belloetdallas'), ['Bello & Dallas']);
+  assert.deepEqual(splitArtistList('Bello&Dallas & Ninho'), [
+    'Bello & Dallas',
+    'Ninho',
+  ]);
+
+  // 5. Primary strategy: entity=musicArtist -> lookup?id={artistId}&entity=song&country=FR&limit=200
+  const calledUrls: string[] = [];
+  const fakeItems = await fetchBelloDallasRawItems(catalogEntry!, async (url) => {
+    calledUrls.push(url);
+    if (url.includes('entity=musicArtist')) {
+      return [{ artistId: 1584631804, artistName: 'Bello&Dallas' }];
+    }
+    if (url.includes('lookup?id=1584631804') && url.includes('limit=200')) {
+      return [
+        {
+          wrapperType: 'track',
+          kind: 'song',
+          trackId: 6771573593,
+          artistName: 'Bello&Dallas',
+          trackName: 'Séminaire',
+          collectionName: 'Séminaire - Single',
+          previewUrl: 'https://audio-ssl.itunes.apple.com/seminaire.m4a',
+          artworkUrl100: 'https://is1-ssl.mzstatic.com/100x100bb.jpg',
+          releaseDate: '2026-06-05T12:00:00Z',
+        },
+        {
+          wrapperType: 'track',
+          kind: 'song',
+          trackId: 1810264025,
+          artistName: 'Bello&Dallas & Kerchak',
+          trackName: 'Bottega',
+          collectionName: 'Bottega - Single',
+          previewUrl: 'https://audio-ssl.itunes.apple.com/bottega.m4a',
+          artworkUrl100: 'https://is1-ssl.mzstatic.com/100x100bb.jpg',
+          releaseDate: '2025-05-02T12:00:00Z',
+        },
+      ];
+    }
+    return [];
+  });
+
+  assert.ok(
+    calledUrls[0].includes('term=Bello%20%26%20Dallas') &&
+      calledUrls[0].includes('entity=musicArtist') &&
+      calledUrls[0].includes('country=FR'),
+    `Expected encoded musicArtist search URL first, got ${calledUrls[0]}`
+  );
+  assert.ok(
+    calledUrls[1].includes('lookup?id=1584631804&entity=song&country=FR&limit=200'),
+    `Expected lookup?id=1584631804&entity=song&country=FR&limit=200, got ${calledUrls[1]}`
+  );
+
+  const parsedMain = parseItunesTracksForArtist(fakeItems, catalogEntry!);
+  assert.equal(parsedMain.length, 2);
+  assert.equal(parsedMain[0].mainArtist, 'Bello & Dallas');
+  assert.deepEqual(parsedMain[0].featuredArtists, []);
+  const featTrack = parsedMain.find((t) => t.cleanTitle === 'Bottega');
+  assert.equal(featTrack?.mainArtist, 'Bello & Dallas');
+  assert.deepEqual(featTrack?.featuredArtists, ['Kerchak']);
+
+  // Trending 100% Rap FR filter also accepts Bello&Dallas 2024+ tracks
+  const parsedTrending = parseTrendingRapFrTracksForArtist(
+    fakeItems,
+    trendingEntry!,
+    TRENDING_TIKTOK_FR_ARTIST_NAMES,
+    2024
+  );
+  assert.equal(parsedTrending.length, 2);
+
+  // 6. Fallback strategy: if musicArtist fails, falls back to direct search?entity=song&limit=200
+  const fallbackUrls: string[] = [];
+  const fallbackItems = await fetchBelloDallasRawItems(
+    catalogEntry!,
+    async (url) => {
+      fallbackUrls.push(url);
+      if (url.includes('entity=musicArtist')) {
+        return [];
+      }
+      if (url.includes('term=Belloetdallas') && url.includes('entity=song')) {
+        return [
+          {
+            wrapperType: 'track',
+            kind: 'song',
+            trackId: 1844874767,
+            artistName: 'Belloetdallas',
+            trackName: 'Pilon Gras',
+            collectionName: 'Pilon Gras - Single',
+            previewUrl: 'https://audio-ssl.itunes.apple.com/pilongras.m4a',
+            artworkUrl100: 'https://is1-ssl.mzstatic.com/100x100bb.jpg',
+            releaseDate: '2025-10-22T12:00:00Z',
+          },
+        ];
+      }
+      return [];
+    }
+  );
+  assert.equal(fallbackItems.length, 1);
+  assert.ok(
+    fallbackUrls.some(
+      (u) =>
+        u.includes('term=Belloetdallas') &&
+        u.includes('entity=song') &&
+        u.includes('country=FR') &&
+        u.includes('limit=200')
+    )
+  );
+
+  // 7. Free-text validation accepts all 4 spellings across ALL difficulties (including Legend)
+  for (const diff of ['easy', 'normal', 'hard', 'legend'] as const) {
+    for (const guess of [
+      'bello et dallas',
+      'bello & dallas',
+      'bello dallas',
+      'belloetdallas',
+    ]) {
+      assert.equal(
+        isFuzzyMatch(guess, 'Bello & Dallas', true, diff),
+        true,
+        `Expected free-text guess "${guess}" to match in ${diff} mode`
+      );
+    }
+  }
+});
+
+
 
