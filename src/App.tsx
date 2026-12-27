@@ -352,6 +352,7 @@ export default function App() {
     return (
       <DuelResultsScreen
         outcomes={lastDuelOutcomes}
+        config={config}
         player1Name={config.player1Name}
         player2Name={config.player2Name}
         audio={audio}
@@ -365,6 +366,7 @@ export default function App() {
   return (
     <ResultsScreen
       outcomes={lastOutcomes}
+      config={config}
       isNewRecord={isNewRecord}
       bestScore={statsByPart[ACTIVE_PART_ID]?.bestScore ?? 0}
       audio={audio}

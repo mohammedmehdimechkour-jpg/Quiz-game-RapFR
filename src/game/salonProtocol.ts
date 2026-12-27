@@ -185,6 +185,7 @@ export interface SalonLeaderboardEntry {
   titlesFound: number;
   combos: number;
   rankTitle?: RankTitle;
+  isJamalUnlocked?: boolean;
 }
 
 export interface SalonRevealedTrack {
@@ -296,6 +297,7 @@ export type HostToClientMessage =
       yourPosition: number;
       yourTotalScore: number;
       yourRankTitle: RankTitle;
+      isJamalUnlocked?: boolean;
       totalTracks: number;
     }
   | {

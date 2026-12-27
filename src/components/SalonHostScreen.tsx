@@ -58,6 +58,7 @@ import {
 } from '../game/salonState';
 import { calculateRank } from '../game/scoring';
 import { playComboChime, playHitChime } from '../game/soundFx';
+import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 import { GameConfig, NormalizedTrack, QcmRoundQuestions } from '../game/types';
 import { SalonPeerConnection, useSalonHostPeer } from '../hooks/useSalonPeer';
 import { SingleAudioController } from '../hooks/useSingleAudio';
@@ -367,6 +368,7 @@ export function SalonHostScreen({
               entry?.rankTitle ??
               calculateRank(result.player.totalScore, result.player.roundOutcomes)
                 .title,
+            isJamalUnlocked: Boolean(entry?.isJamalUnlocked),
             totalTracks: sessionPoolRef.current.selectedTracks.length,
           });
         }
@@ -682,7 +684,11 @@ export function SalonHostScreen({
     stopAudio();
 
     // Transition to Final Podium
-    const finalBoard = buildSalonLeaderboard(playersRef.current, true);
+    const finalBoard = buildSalonLeaderboard(
+      playersRef.current,
+      true,
+      configRef.current
+    );
     leaderboardRef.current = finalBoard;
     setLeaderboard(finalBoard);
     phaseRef.current = 'gameover';
@@ -699,6 +705,7 @@ export function SalonHostScreen({
         yourPosition: entry.position,
         yourTotalScore: entry.totalScore,
         yourRankTitle: entry.rankTitle ?? 'Auditeur',
+        isJamalUnlocked: Boolean(entry.isJamalUnlocked),
         totalTracks: pool.selectedTracks.length,
       });
     }
@@ -1153,6 +1160,9 @@ export function SalonHostScreen({
       topThree.length >= 3
         ? [topThree[1], topThree[0], topThree[2]]
         : topThree;
+    const jamalWinners = leaderboard
+      .filter((entry) => entry.isJamalUnlocked)
+      .map((entry) => entry.name);
 
     return (
       <main className="min-h-screen w-full bg-[#090A0D] text-[#F4F5F7]">
@@ -1168,6 +1178,10 @@ export function SalonHostScreen({
               Podium final
             </h1>
           </header>
+
+          {jamalWinners.length > 0 && (
+            <JamalEasterEggBanner unlockedBy={jamalWinners} />
+          )}
 
           {/* Podium Cards */}
           {podiumOrdered.length > 0 && (
@@ -1202,8 +1216,12 @@ export function SalonHostScreen({
                       <h2 className="truncate text-lg font-bold text-white">
                         {entry.name}
                       </h2>
-                      <div className="text-xs text-zinc-400">
-                        {entry.rankTitle ?? 'Disque de Bronze'}
+                      <div className="mt-1 text-xs text-zinc-400">
+                        {entry.isJamalUnlocked ? (
+                          <JamalBadge size="sm" />
+                        ) : (
+                          (entry.rankTitle ?? 'Disque de Bronze')
+                        )}
                       </div>
                     </div>
                     <div className="font-mono text-2xl font-bold tabular-nums text-emerald-400">
@@ -1236,8 +1254,11 @@ export function SalonHostScreen({
                       size="sm"
                     />
                     <div className="min-w-0">
-                      <div className="truncate font-semibold text-white">
-                        {entry.name}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-semibold text-white">
+                          {entry.name}
+                        </span>
+                        {entry.isJamalUnlocked && <JamalBadge size="sm" />}
                       </div>
                       <div className="text-xs text-zinc-400">
                         {entry.artistsFound} artistes · {entry.featsFound} feats ·{' '}

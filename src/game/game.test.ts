@@ -806,5 +806,220 @@ test('scoring calibrates speed bonus accurately for 15s, 20s, 30s, and 40s timer
   assert.equal(urgentOf40.speedBonus, 6);
 });
 
+test('Jamal Easter Egg triggers ONLY for Manual Werenoi-only filter with >= 90% accuracy across Solo, Duel, and Salon', async () => {
+  const {
+    isWerenoiOnlyManualConfig,
+    calculateAccuracyRatio,
+    shouldUnlockJamalEasterEgg,
+    shouldUnlockJamalForDuelPlayer,
+  } = await import('./easterEgg');
+  const { buildSalonLeaderboard, upsertSalonPlayer } = await import(
+    './salonState'
+  );
 
+  // 1. Config filter guard
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'manual',
+      selectedArtists: ['Werenoi'],
+    }),
+    true
+  );
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'manual',
+      selectedArtists: ['werenoi'],
+    }),
+    true
+  );
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'manual',
+      selectedArtists: ['Werenoi', 'Ninho'],
+    }),
+    false
+  );
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'manual',
+      selectedArtists: ['Ninho'],
+    }),
+    false
+  );
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'all',
+      selectedArtists: ['Werenoi'],
+    }),
+    false
+  );
+  assert.equal(
+    isWerenoiOnlyManualConfig({
+      filterMode: 'trending',
+      selectedArtists: ['Werenoi'],
+    }),
+    false
+  );
 
+  const makeTrack = (id: number, feats: string[] = []): NormalizedTrack => ({
+    trackId: id,
+    sourceArtistName: 'Werenoi',
+    rawArtistName: 'Werenoi',
+    rawTrackName: feats.length
+      ? `Son ${id} (feat. ${feats.join(', ')})`
+      : `Son ${id}`,
+    mainArtist: 'Werenoi',
+    featuredArtists: feats,
+    cleanTitle: `Son ${id}`,
+    albumName: 'Pyramide',
+    previewUrl: `https://example.com/${id}.m4a`,
+    artworkUrl: `https://example.com/${id}.jpg`,
+    releaseYear: '2024',
+  });
+
+  const makeOutcome = (
+    track: NormalizedTrack,
+    foundMainArtist: boolean,
+    foundFeaturedArtists: string[],
+    foundTitle: boolean
+  ) => ({
+    track,
+    foundMainArtist,
+    foundFeaturedArtists,
+    foundTitle,
+    timeRemaining: 10,
+    totalTime: 20,
+    skipped: false,
+    breakdown: calculateRoundScore({
+      track,
+      foundMainArtist,
+      foundFeaturedCount: foundFeaturedArtists.length,
+      foundTitle,
+      timeRemaining: 10,
+      totalTime: 20,
+    }),
+  });
+
+  const werenoiConfig = {
+    filterMode: 'manual' as const,
+    selectedArtists: ['Werenoi'],
+  };
+
+  // 5 solo tracks = 10 elements total. 9/10 = 0.90 -> UNLOCK
+  const tracks5 = [1, 2, 3, 4, 5].map((id) => makeTrack(id));
+  const nineOfTen = tracks5.map((t, idx) =>
+    makeOutcome(t, true, [], idx < 4)
+  );
+  assert.equal(calculateAccuracyRatio(nineOfTen).foundElements, 9);
+  assert.equal(calculateAccuracyRatio(nineOfTen).totalElements, 10);
+  assert.equal(calculateAccuracyRatio(nineOfTen).ratio, 0.9);
+  assert.equal(shouldUnlockJamalEasterEgg(werenoiConfig, nineOfTen), true);
+
+  // 8/10 = 0.80 -> NOT unlocked
+  const eightOfTen = tracks5.map((t, idx) =>
+    makeOutcome(t, true, [], idx < 3)
+  );
+  assert.equal(shouldUnlockJamalEasterEgg(werenoiConfig, eightOfTen), false);
+
+  // 8/9 = 0.888... with a feat -> NOT unlocked
+  const tracksWithFeat = [
+    makeTrack(10, ['SDM']), // 3 elements
+    makeTrack(11), // 2 elements
+    makeTrack(12), // 2 elements
+    makeTrack(13), // 2 elements -> total 9
+  ];
+  const eightOfNine = [
+    makeOutcome(tracksWithFeat[0], true, ['SDM'], true),
+    makeOutcome(tracksWithFeat[1], true, [], true),
+    makeOutcome(tracksWithFeat[2], true, [], true),
+    makeOutcome(tracksWithFeat[3], true, [], false),
+  ];
+  assert.equal(calculateAccuracyRatio(eightOfNine).totalElements, 9);
+  assert.equal(calculateAccuracyRatio(eightOfNine).foundElements, 8);
+  assert.equal(shouldUnlockJamalEasterEgg(werenoiConfig, eightOfNine), false);
+
+  // Wrong filter at 100% -> NOT unlocked
+  const perfectSolo = tracks5.map((t) => makeOutcome(t, true, [], true));
+  assert.equal(
+    shouldUnlockJamalEasterEgg(
+      { filterMode: 'manual', selectedArtists: ['Werenoi', 'SDM'] },
+      perfectSolo
+    ),
+    false
+  );
+
+  // 2. Duel local: P1 gets 100%, P2 gets 50%
+  const duelOutcomes = tracks5.map((t) => ({
+    track: t,
+    totalTime: 20,
+    skipped: false,
+    roundWinner: 'p1' as const,
+    p1: {
+      foundMainArtist: true,
+      foundFeaturedArtists: [],
+      foundTitle: true,
+      timeRemaining: 12,
+      breakdown: calculateRoundScore({
+        track: t,
+        foundMainArtist: true,
+        foundFeaturedCount: 0,
+        foundTitle: true,
+        timeRemaining: 12,
+        totalTime: 20,
+      }),
+    },
+    p2: {
+      foundMainArtist: true,
+      foundFeaturedArtists: [],
+      foundTitle: false,
+      timeRemaining: 0,
+      breakdown: calculateRoundScore({
+        track: t,
+        foundMainArtist: true,
+        foundFeaturedCount: 0,
+        foundTitle: false,
+        timeRemaining: 0,
+        totalTime: 20,
+      }),
+    },
+  }));
+  assert.equal(
+    shouldUnlockJamalForDuelPlayer(werenoiConfig, duelOutcomes, 'p1'),
+    true
+  );
+  assert.equal(
+    shouldUnlockJamalForDuelPlayer(werenoiConfig, duelOutcomes, 'p2'),
+    false
+  );
+
+  // 3. Mode Salon leaderboard marks ONLY qualifying player
+  let salonPlayers = upsertSalonPlayer([], {
+    playerId: 'alice',
+    name: 'Alice',
+    colorId: 'emerald',
+    avatarId: 'crown',
+  }).players;
+  salonPlayers = upsertSalonPlayer(salonPlayers, {
+    playerId: 'bob',
+    name: 'Bob',
+    colorId: 'gold',
+    avatarId: 'mic',
+  }).players;
+
+  salonPlayers[0].roundOutcomes = nineOfTen;
+  salonPlayers[0].totalScore = 1400;
+  salonPlayers[1].roundOutcomes = eightOfTen;
+  salonPlayers[1].totalScore = 1100;
+
+  const finalBoard = buildSalonLeaderboard(salonPlayers, true, werenoiConfig);
+  const aliceEntry = finalBoard.find((e) => e.playerId === 'alice');
+  const bobEntry = finalBoard.find((e) => e.playerId === 'bob');
+  assert.equal(aliceEntry?.isJamalUnlocked, true);
+  assert.equal(bobEntry?.isJamalUnlocked, false);
+
+  const nonWerenoiBoard = buildSalonLeaderboard(salonPlayers, true, {
+    filterMode: 'all',
+    selectedArtists: [],
+  });
+  assert.equal(nonWerenoiBoard[0].isJamalUnlocked, false);
+});

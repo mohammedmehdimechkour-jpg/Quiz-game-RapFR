@@ -11,12 +11,15 @@ import {
 } from 'lucide-react';
 import { FALLBACK_VINYL_IMAGE } from '../game/artists';
 import { sanitizePlayerName, summarizeDuelMatch } from '../game/duel';
-import { DuelRoundOutcome } from '../game/types';
+import { shouldUnlockJamalForDuelPlayer } from '../game/easterEgg';
+import { DuelRoundOutcome, GameConfig } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
 import { Equalizer } from './Equalizer';
+import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 
 interface DuelResultsScreenProps {
   outcomes: DuelRoundOutcome[];
+  config: GameConfig;
   player1Name: string;
   player2Name: string;
   audio: SingleAudioController;
@@ -27,6 +30,7 @@ interface DuelResultsScreenProps {
 
 export function DuelResultsScreen({
   outcomes,
+  config,
   player1Name,
   player2Name,
   audio,
@@ -39,6 +43,20 @@ export function DuelResultsScreen({
   const p2Label = sanitizePlayerName(player2Name, 'Joueur 2');
 
   const summary = useMemo(() => summarizeDuelMatch(outcomes), [outcomes]);
+  const p1Jamal = useMemo(
+    () => shouldUnlockJamalForDuelPlayer(config, outcomes, 'p1'),
+    [config, outcomes]
+  );
+  const p2Jamal = useMemo(
+    () => shouldUnlockJamalForDuelPlayer(config, outcomes, 'p2'),
+    [config, outcomes]
+  );
+  const jamalWinners = useMemo(() => {
+    const list: string[] = [];
+    if (p1Jamal) list.push(p1Label);
+    if (p2Jamal) list.push(p2Label);
+    return list;
+  }, [p1Jamal, p2Jamal, p1Label, p2Label]);
 
   const handleToggleTrackAudio = (previewUrl: string) => {
     if (audio.currentUrl === previewUrl) {
@@ -63,6 +81,10 @@ export function DuelResultsScreen({
   return (
     <main className="min-h-screen w-full bg-[#090A0D] text-[#F4F5F7]">
       <div className="mx-auto flex w-full max-w-5xl flex-col px-5 py-8 sm:px-8 sm:py-12">
+        {jamalWinners.length > 0 && (
+          <JamalEasterEggBanner unlockedBy={jamalWinners} />
+        )}
+
         {/* Podium Hero */}
         <section
           aria-label="Podium du duel"
@@ -97,6 +119,7 @@ export function DuelResultsScreen({
                   name: p1Label,
                   stats: summary.p1,
                   isWinner: summary.winner === 'p1',
+                  isJamalUnlocked: p1Jamal,
                   accentText: 'text-emerald-400',
                   border:
                     summary.winner === 'p1'
@@ -108,6 +131,7 @@ export function DuelResultsScreen({
                   name: p2Label,
                   stats: summary.p2,
                   isWinner: summary.winner === 'p2',
+                  isJamalUnlocked: p2Jamal,
                   accentText: 'text-amber-300',
                   border:
                     summary.winner === 'p2'
@@ -133,9 +157,15 @@ export function DuelResultsScreen({
                         </span>
                       )}
                     </div>
-                    <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-400">
-                      <Award className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{player.stats.rank.title}</span>
+                    <div className="mt-1.5 flex items-center gap-1.5 text-xs text-zinc-400">
+                      {player.isJamalUnlocked ? (
+                        <JamalBadge size="sm" />
+                      ) : (
+                        <>
+                          <Award className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{player.stats.rank.title}</span>
+                        </>
+                      )}
                     </div>
                   </div>
 

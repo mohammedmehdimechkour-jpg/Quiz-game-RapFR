@@ -10,13 +10,16 @@ import {
   X,
 } from 'lucide-react';
 import { FALLBACK_VINYL_IMAGE } from '../game/artists';
+import { shouldUnlockJamalEasterEgg } from '../game/easterEgg';
 import { calculateRank } from '../game/scoring';
-import { RoundOutcome } from '../game/types';
+import { GameConfig, RoundOutcome } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
 import { Equalizer } from './Equalizer';
+import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 
 interface ResultsScreenProps {
   outcomes: RoundOutcome[];
+  config: GameConfig;
   isNewRecord: boolean;
   bestScore: number;
   audio: SingleAudioController;
@@ -26,6 +29,7 @@ interface ResultsScreenProps {
 
 export function ResultsScreen({
   outcomes,
+  config,
   isNewRecord,
   bestScore,
   audio,
@@ -60,8 +64,14 @@ export function ResultsScreen({
     };
   }, [outcomes]);
 
-  const rankAccent =
-    summary.rank.tier === 'diamond'
+  const isJamalUnlocked = useMemo(
+    () => shouldUnlockJamalEasterEgg(config, outcomes),
+    [config, outcomes]
+  );
+
+  const rankAccent = isJamalUnlocked
+    ? 'text-amber-200 border-amber-400/55 bg-amber-500/15 shadow-[0_0_24px_rgba(245,197,66,0.22)]'
+    : summary.rank.tier === 'diamond'
       ? 'text-cyan-300 border-cyan-400/35 bg-cyan-500/10'
       : summary.rank.tier === 'platinum'
         ? 'text-zinc-100 border-zinc-300/35 bg-zinc-400/12'
@@ -82,6 +92,8 @@ export function ResultsScreen({
   return (
     <main className="min-h-screen w-full bg-[#090A0D] text-[#F4F5F7]">
       <div className="mx-auto flex w-full max-w-4xl flex-col px-5 py-8 sm:px-8 sm:py-12">
+        {isJamalUnlocked && <JamalEasterEggBanner />}
+
         {/* Final Score & Certification Hero */}
         <section
           aria-label="Résultat final"
@@ -114,7 +126,9 @@ export function ResultsScreen({
               </div>
 
               <p className="max-w-lg text-sm text-zinc-400">
-                {summary.rank.tagline}
+                {isJamalUnlocked
+                  ? 'Maîtrise totale sur le répertoire de Werenoi.'
+                  : summary.rank.tagline}
               </p>
             </div>
 
@@ -130,7 +144,11 @@ export function ResultsScreen({
                 data-testid="final-rank"
                 className="font-display text-xl font-bold tracking-tight"
               >
-                {summary.rank.title}
+                {isJamalUnlocked ? (
+                  <JamalBadge size="md" />
+                ) : (
+                  summary.rank.title
+                )}
               </div>
               <div className="font-mono text-xs tabular-nums opacity-75">
                 Meilleur score : {bestScore} pts

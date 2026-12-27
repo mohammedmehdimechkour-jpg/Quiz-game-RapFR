@@ -32,6 +32,7 @@ import {
 } from '../game/salonProtocol';
 import { AnswerMode, QcmRoundQuestions, QcmStep, RankTitle } from '../game/types';
 import { useSalonClientPeer } from '../hooks/useSalonPeer';
+import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 import { SalonAvatar } from './SalonAvatar';
 
 interface SalonPhoneScreenProps {
@@ -66,6 +67,7 @@ interface PhoneGameOverData {
   yourPosition: number;
   yourTotalScore: number;
   yourRankTitle: RankTitle;
+  isJamalUnlocked?: boolean;
   totalTracks: number;
 }
 
@@ -246,6 +248,7 @@ export function SalonPhoneScreen({
           yourPosition: msg.yourPosition,
           yourTotalScore: msg.yourTotalScore,
           yourRankTitle: msg.yourRankTitle,
+          isJamalUnlocked: Boolean(msg.isJamalUnlocked),
           totalTracks: msg.totalTracks,
         });
         break;
@@ -1016,9 +1019,13 @@ export function SalonPhoneScreen({
             data-testid="phone-game-over"
             className="flex flex-col gap-5 rounded-2xl border border-amber-400/35 bg-[#14161B] p-6 text-center"
           >
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/35">
-              <Trophy className="h-7 w-7" aria-hidden="true" />
-            </div>
+            {gameOverData.isJamalUnlocked ? (
+              <JamalEasterEggBanner compact />
+            ) : (
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/35">
+                <Trophy className="h-7 w-7" aria-hidden="true" />
+              </div>
+            )}
 
             <div className="space-y-1">
               <div className="text-xs font-semibold text-amber-300">
@@ -1030,8 +1037,14 @@ export function SalonPhoneScreen({
               <div className="font-mono text-xl font-bold tabular-nums text-emerald-400">
                 {gameOverData.yourTotalScore} pts
               </div>
-              <div className="text-xs text-zinc-400">
-                Certification : {gameOverData.yourRankTitle}
+              <div className="pt-1 text-xs text-zinc-400">
+                {gameOverData.isJamalUnlocked ? (
+                  <div className="flex justify-center">
+                    <JamalBadge size="md" />
+                  </div>
+                ) : (
+                  <>Certification : {gameOverData.yourRankTitle}</>
+                )}
               </div>
             </div>
 
@@ -1040,14 +1053,14 @@ export function SalonPhoneScreen({
               {gameOverData.leaderboard.map((entry) => (
                 <li
                   key={entry.playerId}
-                  className={`flex items-center justify-between px-3.5 py-2.5 text-sm ${
+                  className={`flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm ${
                     entry.playerId === client.playerId
                       ? 'bg-emerald-500/10 font-semibold text-white'
                       : 'text-zinc-300'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="w-6 font-mono text-xs text-amber-300">
+                    <span className="w-6 shrink-0 font-mono text-xs text-amber-300">
                       {formatOrdinalFr(entry.position)}
                     </span>
                     <SalonAvatar
@@ -1055,9 +1068,12 @@ export function SalonPhoneScreen({
                       avatarId={entry.avatarId}
                       size="sm"
                     />
-                    <span className="truncate">{entry.name}</span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate">{entry.name}</span>
+                      {entry.isJamalUnlocked && <JamalBadge size="sm" />}
+                    </div>
                   </div>
-                  <span className="font-mono text-xs font-bold tabular-nums text-emerald-400">
+                  <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-emerald-400">
                     {entry.totalScore} pts
                   </span>
                 </li>

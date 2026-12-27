@@ -1,3 +1,4 @@
+import { shouldUnlockJamalEasterEgg } from './easterEgg';
 import { evaluateFreeGuess } from './matcher';
 import { calculateRank, calculateRoundScore } from './scoring';
 import {
@@ -8,7 +9,13 @@ import {
   SalonPlayerPublic,
   SalonPlayerRoundState,
 } from './salonProtocol';
-import { NormalizedTrack, QcmRoundQuestions, QcmStep, RoundOutcome } from './types';
+import {
+  GameConfig,
+  NormalizedTrack,
+  QcmRoundQuestions,
+  QcmStep,
+  RoundOutcome,
+} from './types';
 
 export interface SalonPlayerRecord {
   playerId: string;
@@ -348,7 +355,8 @@ export function commitSalonRound(params: {
 
 export function buildSalonLeaderboard(
   players: SalonPlayerRecord[],
-  includeRankTitles = false
+  includeRankTitles = false,
+  config?: Pick<GameConfig, 'filterMode' | 'selectedArtists'>
 ): SalonLeaderboardEntry[] {
   const sorted = [...players].sort((a, b) => {
     if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
@@ -381,6 +389,10 @@ export function buildSalonLeaderboard(
       rankTitle: includeRankTitles
         ? calculateRank(p.totalScore, p.roundOutcomes).title
         : undefined,
+      isJamalUnlocked:
+        includeRankTitles && config
+          ? shouldUnlockJamalEasterEgg(config, p.roundOutcomes)
+          : undefined,
     };
   });
 }
