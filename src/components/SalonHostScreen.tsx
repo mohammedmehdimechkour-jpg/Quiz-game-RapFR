@@ -133,6 +133,14 @@ export function SalonHostScreen({
   const [copiedLink, setCopiedLink] = useState(false);
   const [coverBroken, setCoverBroken] = useState(false);
 
+  // Destructure stable audio methods so effects/callbacks never re-run on timeupdate ticks
+  const {
+    playTrack,
+    stopAudio,
+    unlockAudio,
+    togglePlayPause,
+  } = audio;
+
   const configSummary = useMemo<SalonConfigSummary>(
     () => ({
       filterLabel: getFilterLabel(config),
@@ -524,12 +532,12 @@ export function SalonHostScreen({
   sendToPlayerRef.current = peer.sendToPlayer;
   broadcastRef.current = peer.broadcast;
 
-  // Ensure Host audio always stops on unmount
+  // Ensure Host audio stops ONLY when SalonHostScreen actually unmounts
   useEffect(() => {
     return () => {
-      audio.stopAudio();
+      stopAudio();
     };
-  }, [audio]);
+  }, [stopAudio]);
 
   const startRound = useCallback(
     (
@@ -564,8 +572,10 @@ export function SalonHostScreen({
       phaseRef.current = 'guessing';
       setPhase('guessing');
 
-      // Strictly Host-only single audio playback
-      audio.playTrack(track.previewUrl, true);
+      // Strictly Host-only single audio playback using the exact same previewUrl pipeline as Solo
+      if (track.previewUrl) {
+        playTrack(track.previewUrl, true);
+      }
 
       for (const p of currentPlayers) {
         if (!p.connected) continue;
@@ -583,13 +593,15 @@ export function SalonHostScreen({
         });
       }
     },
-    [audio, peer]
+    [peer, playTrack]
   );
 
   // Launch or replay a game session
   const launchSalonGame = useCallback(
     async (isReplay: boolean) => {
-      audio.stopAudio();
+      stopAudio();
+      // Unlock HTML5 audio immediately inside the user click gesture before async iTunes fetch
+      unlockAudio();
       setLoadError(null);
       setLoadProgress(null);
 
@@ -650,19 +662,20 @@ export function SalonHostScreen({
         });
       }
     },
-    [audio, peer, startRound]
+    [peer, startRound, stopAudio, unlockAudio]
   );
 
   const handleNextRound = useCallback(() => {
     const pool = sessionPoolRef.current;
     if (!pool) return;
 
-    audio.stopAudio();
-
     if (roundIndexRef.current + 1 < pool.selectedTracks.length) {
+      // Load and play the next previewUrl synchronously inside the user click gesture
       startRound(roundIndexRef.current + 1, pool, playersRef.current);
       return;
     }
+
+    stopAudio();
 
     // Transition to Final Podium
     const finalBoard = buildSalonLeaderboard(playersRef.current, true);
@@ -685,10 +698,10 @@ export function SalonHostScreen({
         totalTracks: pool.selectedTracks.length,
       });
     }
-  }, [audio, onRecordScore, peer, startRound]);
+  }, [onRecordScore, peer, startRound, stopAudio]);
 
   const handleReturnToLobby = useCallback(() => {
-    audio.stopAudio();
+    stopAudio();
     const reset = resetPlayersForReplay(playersRef.current);
     playersRef.current = reset;
     setPlayers(reset);
@@ -699,12 +712,12 @@ export function SalonHostScreen({
       players: toPublicPlayers(reset),
       configSummary: configSummaryRef.current,
     });
-  }, [audio, peer]);
+  }, [peer, stopAudio]);
 
   const handleCloseRoom = useCallback(
     (goToConfig: boolean) => {
       loadRequestIdRef.current += 1;
-      audio.stopAudio();
+      stopAudio();
       peer.broadcast({
         type: 'host:room_closed',
         reason: 'L’hôte a fermé le salon.',
@@ -715,8 +728,23 @@ export function SalonHostScreen({
         onExitHome();
       }
     },
-    [audio, onBackToConfig, onExitHome, peer]
+    [onBackToConfig, onExitHome, peer, stopAudio]
   );
+
+  const handleHostPlayPause = useCallback(() => {
+    if (!currentTrack?.previewUrl) return;
+    if (audio.autoplayBlocked || !audio.currentUrl) {
+      playTrack(currentTrack.previewUrl, true);
+      return;
+    }
+    togglePlayPause();
+  }, [
+    audio.autoplayBlocked,
+    audio.currentUrl,
+    currentTrack?.previewUrl,
+    playTrack,
+    togglePlayPause,
+  ]);
 
   // Authoritative Host countdown timer (decoupled from audio/player state!)
   useEffect(() => {
@@ -1407,22 +1435,45 @@ export function SalonHostScreen({
               {audio.autoplayBlocked && (
                 <button
                   type="button"
-                  onClick={audio.togglePlayPause}
-                  className="mb-3 inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300"
+                  data-testid="host-activate-audio"
+                  onClick={() => {
+                    if (currentTrack?.previewUrl) {
+                      playTrack(currentTrack.previewUrl, true);
+                    } else {
+                      handleHostPlayPause();
+                    }
+                  }}
+                  className="mb-3 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-2.5 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-300"
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span>Cliquer pour activer l’audio de l’extrait</span>
+                  <Volume2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Activer le son</span>
                 </button>
+              )}
+
+              {audio.audioError && (
+                <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-950/35 px-3 py-2 text-xs text-rose-200">
+                  <span>{audio.audioError}</span>
+                  {currentTrack?.previewUrl && (
+                    <button
+                      type="button"
+                      onClick={() => playTrack(currentTrack.previewUrl, true)}
+                      className="shrink-0 cursor-pointer font-semibold text-amber-300 hover:text-amber-200"
+                    >
+                      Réessayer
+                    </button>
+                  )}
+                </div>
               )}
 
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={audio.togglePlayPause}
+                  data-testid="host-play-pause"
+                  onClick={handleHostPlayPause}
                   aria-label={
                     audio.isPlaying ? 'Mettre en pause' : 'Lire l’extrait'
                   }
-                  className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 hover:bg-emerald-400"
+                  className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400"
                 >
                   {audio.isPlaying ? (
                     <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -1442,7 +1493,9 @@ export function SalonHostScreen({
                     className="h-1.5 w-full cursor-pointer accent-emerald-500"
                   />
                   <div className="flex justify-between font-mono text-[11px] text-zinc-500 tabular-nums">
-                    <span>{formatAudioSeconds(audio.currentTime)}</span>
+                    <span data-testid="host-audio-time">
+                      {formatAudioSeconds(audio.currentTime)}
+                    </span>
                     <span>{formatAudioSeconds(audio.duration)}</span>
                   </div>
                 </div>
