@@ -1023,3 +1023,168 @@ test('Jamal Easter Egg triggers ONLY for Manual Werenoi-only filter with >= 90% 
   });
   assert.equal(nonWerenoiBoard[0].isJamalUnlocked, false);
 });
+
+test('Salon give-up preserves partial points, locks guesses/QCM, counts toward early reveal, and ignores disconnected players', async () => {
+  const {
+    upsertSalonPlayer,
+    markSalonPlayerConnection,
+    createInitialSalonRoundState,
+    applySalonFreeGuess,
+    applySalonQcmAnswer,
+    applySalonGiveUp,
+    getSalonReadyCounts,
+    areAllConnectedPlayersComplete,
+    buildRoundActivities,
+    commitSalonRound,
+  } = await import('./salonState');
+
+  let players = upsertSalonPlayer([], {
+    playerId: 'p1',
+    name: 'Alice',
+    colorId: 'emerald',
+    avatarId: 'crown',
+  }).players;
+  players = upsertSalonPlayer(players, {
+    playerId: 'p2',
+    name: 'Bob',
+    colorId: 'gold',
+    avatarId: 'mic',
+  }).players;
+  players = upsertSalonPlayer(players, {
+    playerId: 'p3',
+    name: 'Chloé',
+    colorId: 'sky',
+    avatarId: 'disc',
+  }).players;
+
+  const track: NormalizedTrack = {
+    trackId: 901,
+    sourceArtistName: 'Ninho',
+    rawArtistName: 'Ninho',
+    rawTrackName: 'Jefe',
+    mainArtist: 'Ninho',
+    featuredArtists: [],
+    cleanTitle: 'Jefe',
+    albumName: 'Jefe',
+    previewUrl: 'https://example.com/901.m4a',
+    artworkUrl: 'https://example.com/901.jpg',
+    releaseYear: '2024',
+  };
+
+  let st1 = createInitialSalonRoundState();
+  let st2 = createInitialSalonRoundState();
+  let st3 = createInitialSalonRoundState();
+  assert.equal(st1.gaveUp, false);
+
+  // P1 finds main artist (+100) then gives up -> preserves 100 pts, locks further guesses
+  st1 = applySalonFreeGuess({
+    guessText: 'Ninho',
+    track,
+    currentState: st1,
+    timeLeft: 18,
+    totalTime: 30,
+  }).nextState;
+  const giveUp1 = applySalonGiveUp({
+    track,
+    currentState: st1,
+    totalTime: 30,
+  });
+  assert.equal(giveUp1.changed, true);
+  assert.equal(giveUp1.nextState.gaveUp, true);
+  assert.equal(giveUp1.nextState.foundMainArtist, true);
+  assert.equal(giveUp1.nextState.foundTitle, false);
+  assert.equal(giveUp1.nextState.roundPoints, 100);
+  st1 = giveUp1.nextState;
+
+  // Subsequent free guess or QCM answer is blocked after giving up
+  const blockedFree = applySalonFreeGuess({
+    guessText: 'Jefe',
+    track,
+    currentState: st1,
+    timeLeft: 12,
+    totalTime: 30,
+  });
+  assert.equal(blockedFree.matchedAny, false);
+  assert.equal(blockedFree.nextState.foundTitle, false);
+
+  const qcm = buildQcmQuestions(track, new Map([['Ninho', [track]]]), [track], () => 0.4);
+  const blockedQcm = applySalonQcmAnswer({
+    step: 'artist',
+    choice: 'Ninho',
+    track,
+    qcmQuestions: qcm,
+    currentState: st1,
+    timeLeft: 10,
+    totalTime: 30,
+  });
+  assert.equal(blockedQcm.isCorrect, false);
+
+  // Ready count is 1 / 3
+  assert.deepEqual(getSalonReadyCounts(players, { p1: st1, p2: st2, p3: st3 }), {
+    readyCount: 1,
+    connectedCount: 3,
+  });
+  assert.equal(
+    areAllConnectedPlayersComplete(players, { p1: st1, p2: st2, p3: st3 }),
+    false
+  );
+
+  // P2 completes everything (artist + title) -> ready count is 2 / 3
+  st2 = applySalonFreeGuess({
+    guessText: 'Ninho',
+    track,
+    currentState: st2,
+    timeLeft: 15,
+    totalTime: 30,
+  }).nextState;
+  st2 = applySalonFreeGuess({
+    guessText: 'Jefe',
+    track,
+    currentState: st2,
+    timeLeft: 15,
+    totalTime: 30,
+  }).nextState;
+  assert.equal(st2.isComplete, true);
+  assert.deepEqual(getSalonReadyCounts(players, { p1: st1, p2: st2, p3: st3 }), {
+    readyCount: 2,
+    connectedCount: 3,
+  });
+  assert.equal(
+    areAllConnectedPlayersComplete(players, { p1: st1, p2: st2, p3: st3 }),
+    false
+  );
+
+  // Host activity reflects gaveUp badge flag for P1
+  const acts = buildRoundActivities(players, { p1: st1, p2: st2, p3: st3 }, 0);
+  assert.equal(acts.find((a) => a.playerId === 'p1')?.gaveUp, true);
+  assert.equal(acts.find((a) => a.playerId === 'p2')?.isComplete, true);
+
+  // P3 disconnects mid-round -> only 2 connected players remain (1 gaveUp + 1 complete) -> early reveal triggers!
+  players = markSalonPlayerConnection(players, 'p3', false);
+  assert.deepEqual(getSalonReadyCounts(players, { p1: st1, p2: st2, p3: st3 }), {
+    readyCount: 2,
+    connectedCount: 2,
+  });
+  assert.equal(
+    areAllConnectedPlayersComplete(players, { p1: st1, p2: st2, p3: st3 }),
+    true
+  );
+
+  // Commit round preserves P1's 100 pts (no speed bonus) and P2's full combo + speed bonus
+  const committed = commitSalonRound({
+    players,
+    roundStates: { p1: st1, p2: st2, p3: st3 },
+    track,
+    totalTime: 30,
+    skipped: false,
+  });
+  const p1Entry = committed.leaderboard.find((e) => e.playerId === 'p1');
+  const p2Entry = committed.leaderboard.find((e) => e.playerId === 'p2');
+  assert.equal(p1Entry?.lastRoundPoints, 100);
+  assert.equal(p1Entry?.totalScore, 100);
+  assert.equal(p2Entry?.lastRoundPoints, 275); // 100 + 100 + 50 combo + 25 speed
+
+  // Fresh round resets gaveUp to false
+  assert.equal(createInitialSalonRoundState().gaveUp, false);
+});
+

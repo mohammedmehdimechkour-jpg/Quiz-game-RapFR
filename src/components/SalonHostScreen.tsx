@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Disc3,
+  Flag,
   Home,
   Loader2,
   Pause,
@@ -44,12 +45,14 @@ import {
 } from '../game/salonProtocol';
 import {
   applySalonFreeGuess,
+  applySalonGiveUp,
   applySalonQcmAnswer,
   areAllConnectedPlayersComplete,
   buildRoundActivities,
   buildSalonLeaderboard,
   commitSalonRound,
   createInitialSalonRoundState,
+  getSalonReadyCounts,
   markSalonPlayerConnection,
   resetPlayersForReplay,
   SalonPlayerRecord,
@@ -323,6 +326,11 @@ export function SalonHostScreen({
             roundStatesRef.current = nextRoundStates;
             setRoundStates(nextRoundStates);
 
+            const { readyCount, connectedCount } = getSalonReadyCounts(
+              result.players,
+              nextRoundStates
+            );
+
             sendToConnectionRef.current(conn, {
               type: 'host:round_start',
               roundIndex: roundIndexRef.current,
@@ -334,6 +342,15 @@ export function SalonHostScreen({
               qcmQuestions: qcmQuestionsRef.current,
               playerState: existingState,
               totalScore: result.player.totalScore,
+              readyCount,
+              connectedCount,
+            });
+
+            broadcastRef.current({
+              type: 'host:ready_sync',
+              roundIndex: roundIndexRef.current,
+              readyCount,
+              connectedCount,
             });
           }
         } else if (currentPhase === 'revealed' && sessionPoolRef.current) {
@@ -442,6 +459,19 @@ export function SalonHostScreen({
           playerState: res.nextState,
         });
 
+        if (res.nextState.isComplete) {
+          const { readyCount, connectedCount } = getSalonReadyCounts(
+            playersRef.current,
+            nextRoundStates
+          );
+          broadcastRef.current({
+            type: 'host:ready_sync',
+            roundIndex: roundIndexRef.current,
+            readyCount,
+            connectedCount,
+          });
+        }
+
         if (
           areAllConnectedPlayersComplete(playersRef.current, nextRoundStates)
         ) {
@@ -490,6 +520,19 @@ export function SalonHostScreen({
           playerState: res.nextState,
         });
 
+        if (res.nextState.isComplete) {
+          const { readyCount, connectedCount } = getSalonReadyCounts(
+            playersRef.current,
+            nextRoundStates
+          );
+          broadcastRef.current({
+            type: 'host:ready_sync',
+            roundIndex: roundIndexRef.current,
+            readyCount,
+            connectedCount,
+          });
+        }
+
         if (
           areAllConnectedPlayersComplete(playersRef.current, nextRoundStates)
         ) {
@@ -499,6 +542,53 @@ export function SalonHostScreen({
               revealCurrentRoundRef.current(false);
             }
           }, 480);
+        }
+        return;
+      }
+
+      if (msg.type === 'player:give_up') {
+        const res = applySalonGiveUp({
+          track,
+          currentState,
+          totalTime: configRef.current.timerSeconds,
+        });
+
+        const nextRoundStates = res.changed
+          ? {
+              ...roundStatesRef.current,
+              [playerId]: res.nextState,
+            }
+          : roundStatesRef.current;
+
+        if (res.changed) {
+          roundStatesRef.current = nextRoundStates;
+          setRoundStates(nextRoundStates);
+        }
+
+        const { readyCount, connectedCount } = getSalonReadyCounts(
+          playersRef.current,
+          nextRoundStates
+        );
+
+        sendToPlayerRef.current(playerId, {
+          type: 'host:give_up_ack',
+          roundIndex: roundIndexRef.current,
+          playerState: res.nextState,
+          readyCount,
+          connectedCount,
+        });
+
+        broadcastRef.current({
+          type: 'host:ready_sync',
+          roundIndex: roundIndexRef.current,
+          readyCount,
+          connectedCount,
+        });
+
+        if (
+          areAllConnectedPlayersComplete(playersRef.current, nextRoundStates)
+        ) {
+          revealCurrentRoundRef.current(false);
         }
       }
     },
@@ -521,8 +611,19 @@ export function SalonHostScreen({
         configSummary: configSummaryRef.current,
       });
     } else if (phaseRef.current === 'guessing') {
+      const { readyCount, connectedCount } = getSalonReadyCounts(
+        nextPlayers,
+        roundStatesRef.current
+      );
       if (areAllConnectedPlayersComplete(nextPlayers, roundStatesRef.current)) {
         revealCurrentRoundRef.current(false);
+      } else {
+        broadcastRef.current({
+          type: 'host:ready_sync',
+          roundIndex: roundIndexRef.current,
+          readyCount,
+          connectedCount,
+        });
       }
     }
   }, []);
@@ -583,6 +684,11 @@ export function SalonHostScreen({
         playTrack(track.previewUrl, true, true);
       }
 
+      const { readyCount, connectedCount } = getSalonReadyCounts(
+        currentPlayers,
+        initialStates
+      );
+
       for (const p of currentPlayers) {
         if (!p.connected) continue;
         peer.sendToPlayer(p.playerId, {
@@ -596,6 +702,8 @@ export function SalonHostScreen({
           qcmQuestions: qcm,
           playerState: initialStates[p.playerId],
           totalScore: p.totalScore,
+          readyCount,
+          connectedCount,
         });
       }
     },
@@ -1578,13 +1686,19 @@ export function SalonHostScreen({
                         affiché ici.
                       </p>
                     </div>
-                    <span className="font-mono text-xs text-zinc-400">
-                      {activities.filter((a) => a.isComplete).length} /{' '}
-                      {connectedPlayers.length} terminé
-                      {activities.filter((a) => a.isComplete).length > 1
-                        ? 's'
-                        : ''}
-                    </span>
+                    {(() => {
+                      const { readyCount, connectedCount } =
+                        getSalonReadyCounts(players, roundStates);
+                      return (
+                        <span
+                          data-testid="host-ready-count"
+                          className="font-mono text-xs text-zinc-400"
+                        >
+                          {readyCount} / {connectedCount} terminé
+                          {readyCount > 1 ? 's' : ''}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1600,9 +1714,11 @@ export function SalonHostScreen({
                           className={`flex flex-col gap-3 rounded-xl border p-4 transition-all ${
                             act?.isComplete
                               ? 'border-emerald-500/55 bg-emerald-500/12'
-                              : p.connected
-                                ? `${theme.borderClass} bg-[#0D0F13]`
-                                : 'border-white/[0.06] bg-[#0D0F13]/50 opacity-55'
+                              : act?.gaveUp
+                                ? 'border-zinc-700/70 bg-zinc-900/60'
+                                : p.connected
+                                  ? `${theme.borderClass} bg-[#0D0F13]`
+                                  : 'border-white/[0.06] bg-[#0D0F13]/50 opacity-55'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -1626,6 +1742,17 @@ export function SalonHostScreen({
                               <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-1 text-[11px] font-bold text-emerald-300">
                                 <Check className="h-3 w-3" aria-hidden="true" />
                                 <span>Terminé</span>
+                              </span>
+                            ) : act?.gaveUp ? (
+                              <span
+                                data-testid="host-player-gave-up-badge"
+                                className="inline-flex items-center gap-1 rounded-md border border-zinc-600/50 bg-zinc-800/80 px-2 py-1 text-[11px] font-semibold text-zinc-300"
+                              >
+                                <Flag
+                                  className="h-3 w-3 text-rose-400/80"
+                                  aria-hidden="true"
+                                />
+                                <span>Abandonné</span>
                               </span>
                             ) : !p.connected ? (
                               <span className="text-[11px] text-rose-400">

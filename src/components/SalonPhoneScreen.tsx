@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Award,
   Check,
+  Flag,
   Loader2,
   LogOut,
   RefreshCw,
@@ -49,6 +50,8 @@ interface ActivePhoneRound {
   featCount: number;
   qcmQuestions: QcmRoundQuestions | null;
   playerState: SalonPlayerRoundState;
+  readyCount: number;
+  connectedCount: number;
 }
 
 interface PhoneRevealData {
@@ -164,8 +167,10 @@ export function SalonPhoneScreen({
           featCount: msg.featCount,
           qcmQuestions: msg.qcmQuestions,
           playerState: msg.playerState,
+          readyCount: msg.readyCount,
+          connectedCount: msg.connectedCount,
         });
-        if (msg.answerMode === 'free') {
+        if (msg.answerMode === 'free' && !msg.playerState.gaveUp && !msg.playerState.isComplete) {
           window.setTimeout(() => inputRef.current?.focus(), 60);
         }
         break;
@@ -174,6 +179,38 @@ export function SalonPhoneScreen({
         setActiveRound((prev) =>
           prev && prev.roundIndex === msg.roundIndex
             ? { ...prev, timeLeft: msg.timeLeft }
+            : prev
+        );
+        break;
+
+      case 'host:ready_sync':
+        setActiveRound((prev) =>
+          prev && prev.roundIndex === msg.roundIndex
+            ? {
+                ...prev,
+                readyCount: msg.readyCount,
+                connectedCount: msg.connectedCount,
+              }
+            : prev
+        );
+        break;
+
+      case 'host:give_up_ack':
+        if (qcmFlashTimerRef.current !== null) {
+          window.clearTimeout(qcmFlashTimerRef.current);
+          qcmFlashTimerRef.current = null;
+        }
+        setQcmFeedback(null);
+        setQcmWaiting(false);
+        setFreeFeedback(null);
+        setActiveRound((prev) =>
+          prev && prev.roundIndex === msg.roundIndex
+            ? {
+                ...prev,
+                playerState: msg.playerState,
+                readyCount: msg.readyCount,
+                connectedCount: msg.connectedCount,
+              }
             : prev
         );
         break;
@@ -299,7 +336,12 @@ export function SalonPhoneScreen({
 
   const handleFreeGuessSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!activeRound || !guessText.trim() || activeRound.playerState.isComplete) {
+    if (
+      !activeRound ||
+      !guessText.trim() ||
+      activeRound.playerState.isComplete ||
+      activeRound.playerState.gaveUp
+    ) {
       return;
     }
     client.send({
@@ -314,7 +356,8 @@ export function SalonPhoneScreen({
       !activeRound ||
       qcmWaiting ||
       qcmFeedback !== null ||
-      activeRound.playerState.qcmDone
+      activeRound.playerState.qcmDone ||
+      activeRound.playerState.gaveUp
     ) {
       return;
     }
@@ -324,6 +367,40 @@ export function SalonPhoneScreen({
       roundIndex: activeRound.roundIndex,
       step: activeRound.playerState.qcmStep,
       choice,
+    });
+  };
+
+  const handleGiveUp = () => {
+    if (
+      phase !== 'guessing' ||
+      !activeRound ||
+      activeRound.playerState.isComplete ||
+      activeRound.playerState.qcmDone ||
+      activeRound.playerState.gaveUp
+    ) {
+      return;
+    }
+    if (qcmFlashTimerRef.current !== null) {
+      window.clearTimeout(qcmFlashTimerRef.current);
+      qcmFlashTimerRef.current = null;
+    }
+    setQcmFeedback(null);
+    setQcmWaiting(false);
+    setFreeFeedback(null);
+    setActiveRound((prev) =>
+      prev && prev.roundIndex === activeRound.roundIndex
+        ? {
+            ...prev,
+            playerState: {
+              ...prev.playerState,
+              gaveUp: true,
+            },
+          }
+        : prev
+    );
+    client.send({
+      type: 'player:give_up',
+      roundIndex: activeRound.roundIndex,
     });
   };
 
@@ -803,7 +880,33 @@ export function SalonPhoneScreen({
                   </div>
                 </div>
 
-                {activeRound.playerState.isComplete ? (
+                {activeRound.playerState.gaveUp ? (
+                  <div
+                    data-testid="phone-gave-up-status"
+                    className="rounded-2xl border border-rose-500/25 bg-[#14161B] p-6 text-center"
+                  >
+                    <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300">
+                      <Flag className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h2 className="text-base font-bold text-white">
+                      Manche abandonnée — en attente des autres joueurs...
+                    </h2>
+                    <p className="mt-2 font-mono text-sm font-semibold tabular-nums text-amber-300">
+                      {activeRound.playerState.roundPoints > 0
+                        ? `+${activeRound.playerState.roundPoints} pts conservés sur cette manche`
+                        : '0 pt sur cette manche'}
+                    </p>
+                    <p
+                      data-testid="phone-ready-count"
+                      className="mt-2.5 font-mono text-xs font-medium text-zinc-400 tabular-nums"
+                    >
+                      {activeRound.readyCount} / {activeRound.connectedCount}{' '}
+                      {activeRound.connectedCount > 1
+                        ? 'joueurs prêts'
+                        : 'joueur prêt'}
+                    </p>
+                  </div>
+                ) : activeRound.playerState.isComplete ? (
                   <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center">
                     <Check
                       className="mx-auto mb-2 h-8 w-8 text-emerald-400"
@@ -818,148 +921,224 @@ export function SalonPhoneScreen({
                     <p className="mt-2 text-xs text-zinc-400">
                       En attente des autres joueurs…
                     </p>
+                    <p
+                      data-testid="phone-ready-count"
+                      className="mt-1.5 font-mono text-xs font-medium text-zinc-400 tabular-nums"
+                    >
+                      {activeRound.readyCount} / {activeRound.connectedCount}{' '}
+                      {activeRound.connectedCount > 1
+                        ? 'joueurs prêts'
+                        : 'joueur prêt'}
+                    </p>
                   </div>
                 ) : (
-                  <form
-                    onSubmit={handleFreeGuessSubmit}
-                    className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#14161B] p-4"
-                  >
-                    <label
-                      htmlFor="phone-free-input"
-                      className="text-xs font-medium text-zinc-300"
+                  <>
+                    <form
+                      onSubmit={handleFreeGuessSubmit}
+                      className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#14161B] p-4"
                     >
-                      Tape l’artiste, le feat ou le titre
-                    </label>
-                    <input
-                      ref={inputRef}
-                      id="phone-free-input"
-                      type="text"
-                      autoComplete="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={guessText}
-                      onChange={(e) => setGuessText(e.target.value)}
-                      placeholder="Ex : Ninho, B2O, Madrina..."
-                      className="min-h-[50px] w-full rounded-xl border border-white/15 bg-[#090A0D] px-4 text-base text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex min-h-[50px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-base font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-                    >
-                      <Send className="h-4 w-4" aria-hidden="true" />
-                      <span>Valider</span>
-                    </button>
-
-                    {freeFeedback && (
-                      <p
-                        role="status"
-                        className={`text-center text-xs font-medium ${
-                          freeFeedback.tone === 'success'
-                            ? 'text-emerald-400'
-                            : freeFeedback.tone === 'error'
-                              ? 'text-rose-400'
-                              : 'text-zinc-400'
-                        }`}
+                      <label
+                        htmlFor="phone-free-input"
+                        className="text-xs font-medium text-zinc-300"
                       >
-                        {freeFeedback.message}
-                      </p>
-                    )}
-                  </form>
+                        Tape l’artiste, le feat ou le titre
+                      </label>
+                      <input
+                        ref={inputRef}
+                        id="phone-free-input"
+                        type="text"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        value={guessText}
+                        onChange={(e) => setGuessText(e.target.value)}
+                        placeholder="Ex : Ninho, B2O, Madrina..."
+                        className="min-h-[50px] w-full rounded-xl border border-white/15 bg-[#090A0D] px-4 text-base text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex min-h-[50px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-base font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+                      >
+                        <Send className="h-4 w-4" aria-hidden="true" />
+                        <span>Valider</span>
+                      </button>
+
+                      {freeFeedback && (
+                        <p
+                          role="status"
+                          className={`text-center text-xs font-medium ${
+                            freeFeedback.tone === 'success'
+                              ? 'text-emerald-400'
+                              : freeFeedback.tone === 'error'
+                                ? 'text-rose-400'
+                                : 'text-zinc-400'
+                          }`}
+                        >
+                          {freeFeedback.message}
+                        </p>
+                      )}
+                    </form>
+
+                    {/* Clearly separated discreet Give Up button */}
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        data-testid="phone-give-up-btn"
+                        onClick={handleGiveUp}
+                        className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#14161B] px-5 py-2.5 text-xs font-medium text-zinc-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300"
+                      >
+                        <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Abandonner</span>
+                      </button>
+                    </div>
+                  </>
                 )}
               </div>
             )}
 
             {/* QCM CONTROLLER */}
             {activeRound.answerMode === 'qcm' && activeRound.qcmQuestions && (
-              <div className="rounded-2xl border border-white/10 bg-[#14161B] p-4">
-                {activeRound.playerState.qcmDone ? (
-                  <div className="py-6 text-center">
-                    <Check
-                      className="mx-auto mb-2 h-8 w-8 text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <h2 className="text-lg font-bold text-white">
-                      Réponses envoyées !
-                    </h2>
-                    <p className="mt-1 font-mono text-sm font-semibold text-amber-300">
-                      +{activeRound.playerState.roundPoints} pts sur cette manche
-                    </p>
-                    <p className="mt-2 text-xs text-zinc-400">
-                      Regarde l’écran principal pour la révélation…
-                    </p>
-                  </div>
-                ) : (
-                  (() => {
-                    const step = activeRound.playerState.qcmStep;
-                    const totalSteps = activeRound.featCount > 0 ? 3 : 2;
-                    const stepNum =
-                      step === 'artist' ? 1 : step === 'feat' ? 2 : totalSteps;
-                    const choices =
-                      step === 'artist'
-                        ? activeRound.qcmQuestions.artistChoices
-                        : step === 'feat'
-                          ? activeRound.qcmQuestions.featChoices
-                          : activeRound.qcmQuestions.titleChoices;
-
-                    return (
-                      <div className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>
-                            Étape {stepNum} / {totalSteps}
-                          </span>
-                          <span className="font-mono text-emerald-400">
-                            +{activeRound.playerState.roundPoints} pts
-                          </span>
-                        </div>
-                        <h2 className="text-base font-bold text-white">
-                          {step === 'artist'
-                            ? "1. Qui est l'artiste principal ?"
-                            : step === 'feat'
-                              ? '2. Qui est en featuring ?'
-                              : `${stepNum}. Quel est le titre du son ?`}
-                        </h2>
-
-                        <div className="grid grid-cols-1 gap-2.5">
-                          {choices.map((choice) => {
-                            let btnClass =
-                              'border-white/12 bg-[#0D0F13] text-white active:scale-[0.98] hover:border-emerald-500/60';
-                            if (qcmFeedback && qcmFeedback.step === step) {
-                              if (choice === qcmFeedback.correctAnswer) {
-                                btnClass =
-                                  'border-emerald-500 bg-emerald-500/20 text-emerald-100';
-                              } else if (choice === qcmFeedback.picked) {
-                                btnClass =
-                                  'border-rose-500 bg-rose-500/20 text-rose-100';
-                              } else {
-                                btnClass =
-                                  'border-white/[0.05] bg-[#0D0F13]/50 text-zinc-500';
-                              }
-                            }
-                            return (
-                              <button
-                                key={choice}
-                                type="button"
-                                disabled={qcmWaiting || qcmFeedback !== null}
-                                onClick={() => handleQcmChoiceClick(choice)}
-                                className={`flex min-h-[58px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-base font-semibold transition-all ${btnClass}`}
-                              >
-                                <span className="truncate">{choice}</span>
-                                {qcmFeedback &&
-                                  choice === qcmFeedback.correctAnswer && (
-                                    <Check className="h-5 w-5 shrink-0 text-emerald-400" />
-                                  )}
-                                {qcmFeedback &&
-                                  choice === qcmFeedback.picked &&
-                                  !qcmFeedback.isCorrect && (
-                                    <X className="h-5 w-5 shrink-0 text-rose-400" />
-                                  )}
-                              </button>
-                            );
-                          })}
-                        </div>
+              <div className="flex flex-col gap-4">
+                <div className="rounded-2xl border border-white/10 bg-[#14161B] p-4">
+                  {activeRound.playerState.gaveUp ? (
+                    <div
+                      data-testid="phone-gave-up-status"
+                      className="py-5 text-center"
+                    >
+                      <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300">
+                        <Flag className="h-5 w-5" aria-hidden="true" />
                       </div>
-                    );
-                  })()
+                      <h2 className="text-base font-bold text-white">
+                        Manche abandonnée — en attente des autres joueurs...
+                      </h2>
+                      <p className="mt-2 font-mono text-sm font-semibold tabular-nums text-amber-300">
+                        {activeRound.playerState.roundPoints > 0
+                          ? `+${activeRound.playerState.roundPoints} pts conservés sur cette manche`
+                          : '0 pt sur cette manche'}
+                      </p>
+                      <p
+                        data-testid="phone-ready-count"
+                        className="mt-2.5 font-mono text-xs font-medium text-zinc-400 tabular-nums"
+                      >
+                        {activeRound.readyCount} / {activeRound.connectedCount}{' '}
+                        {activeRound.connectedCount > 1
+                          ? 'joueurs prêts'
+                          : 'joueur prêt'}
+                      </p>
+                    </div>
+                  ) : activeRound.playerState.qcmDone ? (
+                    <div className="py-6 text-center">
+                      <Check
+                        className="mx-auto mb-2 h-8 w-8 text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <h2 className="text-lg font-bold text-white">
+                        Réponses envoyées !
+                      </h2>
+                      <p className="mt-1 font-mono text-sm font-semibold text-amber-300">
+                        +{activeRound.playerState.roundPoints} pts sur cette manche
+                      </p>
+                      <p className="mt-2 text-xs text-zinc-400">
+                        Regarde l’écran principal pour la révélation…
+                      </p>
+                      <p
+                        data-testid="phone-ready-count"
+                        className="mt-1.5 font-mono text-xs font-medium text-zinc-400 tabular-nums"
+                      >
+                        {activeRound.readyCount} / {activeRound.connectedCount}{' '}
+                        {activeRound.connectedCount > 1
+                          ? 'joueurs prêts'
+                          : 'joueur prêt'}
+                      </p>
+                    </div>
+                  ) : (
+                    (() => {
+                      const step = activeRound.playerState.qcmStep;
+                      const totalSteps = activeRound.featCount > 0 ? 3 : 2;
+                      const stepNum =
+                        step === 'artist' ? 1 : step === 'feat' ? 2 : totalSteps;
+                      const choices =
+                        step === 'artist'
+                          ? activeRound.qcmQuestions.artistChoices
+                          : step === 'feat'
+                            ? activeRound.qcmQuestions.featChoices
+                            : activeRound.qcmQuestions.titleChoices;
+
+                      return (
+                        <div className="flex flex-col gap-3">
+                          <div className="flex items-center justify-between text-xs text-zinc-400">
+                            <span>
+                              Étape {stepNum} / {totalSteps}
+                            </span>
+                            <span className="font-mono text-emerald-400">
+                              +{activeRound.playerState.roundPoints} pts
+                            </span>
+                          </div>
+                          <h2 className="text-base font-bold text-white">
+                            {step === 'artist'
+                              ? "1. Qui est l'artiste principal ?"
+                              : step === 'feat'
+                                ? '2. Qui est en featuring ?'
+                                : `${stepNum}. Quel est le titre du son ?`}
+                          </h2>
+
+                          <div className="grid grid-cols-1 gap-2.5">
+                            {choices.map((choice) => {
+                              let btnClass =
+                                'border-white/12 bg-[#0D0F13] text-white active:scale-[0.98] hover:border-emerald-500/60';
+                              if (qcmFeedback && qcmFeedback.step === step) {
+                                if (choice === qcmFeedback.correctAnswer) {
+                                  btnClass =
+                                    'border-emerald-500 bg-emerald-500/20 text-emerald-100';
+                                } else if (choice === qcmFeedback.picked) {
+                                  btnClass =
+                                    'border-rose-500 bg-rose-500/20 text-rose-100';
+                                } else {
+                                  btnClass =
+                                    'border-white/[0.05] bg-[#0D0F13]/50 text-zinc-500';
+                                }
+                              }
+                              return (
+                                <button
+                                  key={choice}
+                                  type="button"
+                                  disabled={qcmWaiting || qcmFeedback !== null}
+                                  onClick={() => handleQcmChoiceClick(choice)}
+                                  className={`flex min-h-[58px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-base font-semibold transition-all ${btnClass}`}
+                                >
+                                  <span className="truncate">{choice}</span>
+                                  {qcmFeedback &&
+                                    choice === qcmFeedback.correctAnswer && (
+                                      <Check className="h-5 w-5 shrink-0 text-emerald-400" />
+                                    )}
+                                  {qcmFeedback &&
+                                    choice === qcmFeedback.picked &&
+                                    !qcmFeedback.isCorrect && (
+                                      <X className="h-5 w-5 shrink-0 text-rose-400" />
+                                    )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+
+                {/* Clearly separated discreet Give Up button for QCM */}
+                {!activeRound.playerState.gaveUp && !activeRound.playerState.qcmDone && (
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      data-testid="phone-give-up-btn"
+                      onClick={handleGiveUp}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#14161B] px-5 py-2.5 text-xs font-medium text-zinc-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300"
+                    >
+                      <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Abandonner</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}

@@ -40,6 +40,7 @@ export function createInitialSalonRoundState(): SalonPlayerRoundState {
     qcmStep: 'artist',
     qcmDone: false,
     isComplete: false,
+    gaveUp: false,
     roundPoints: 0,
     finishedTimeRemaining: 0,
   };
@@ -137,11 +138,11 @@ export function applySalonFreeGuess(params: {
 } {
   const { guessText, track, currentState, timeLeft, totalTime } = params;
 
-  if (currentState.isComplete) {
+  if (currentState.isComplete || currentState.gaveUp) {
     return {
       nextState: currentState,
       matchedAny: false,
-      alreadyFound: true,
+      alreadyFound: !currentState.gaveUp,
       matchedLabels: [],
     };
   }
@@ -235,7 +236,7 @@ export function applySalonQcmAnswer(params: {
 
   const hasFeats = track.featuredArtists.length > 0;
 
-  if (currentState.qcmDone || currentState.qcmStep !== step) {
+  if (currentState.qcmDone || currentState.gaveUp || currentState.qcmStep !== step) {
     return {
       nextState: currentState,
       isCorrect: false,
@@ -295,11 +296,47 @@ export function applySalonQcmAnswer(params: {
       qcmStep: isLastStep ? 'title' : nextStep,
       qcmDone: isLastStep,
       isComplete: isLastStep,
+      gaveUp: false,
       finishedTimeRemaining,
       roundPoints: breakdown.total,
     },
     isCorrect,
     correctAnswer,
+  };
+}
+
+export function applySalonGiveUp(params: {
+  track: NormalizedTrack;
+  currentState: SalonPlayerRoundState;
+  totalTime: number;
+}): {
+  nextState: SalonPlayerRoundState;
+  changed: boolean;
+} {
+  const { track, currentState, totalTime } = params;
+
+  if (currentState.isComplete || currentState.qcmDone || currentState.gaveUp) {
+    return { nextState: currentState, changed: false };
+  }
+
+  // Keep any partial points already earned on this round (artist / feats / title)
+  const breakdown = calculateRoundScore({
+    track,
+    foundMainArtist: currentState.foundMainArtist,
+    foundFeaturedCount: currentState.foundFeaturedArtists.length,
+    foundTitle: currentState.foundTitle,
+    timeRemaining: 0,
+    totalTime,
+  });
+
+  return {
+    nextState: {
+      ...currentState,
+      gaveUp: true,
+      finishedTimeRemaining: 0,
+      roundPoints: breakdown.total,
+    },
+    changed: true,
   };
 }
 
@@ -317,12 +354,14 @@ export function commitSalonRound(params: {
 
   const updatedPlayers = players.map((p) => {
     const st = roundStates[p.playerId] ?? createInitialSalonRoundState();
+    const effectiveTimeRemaining =
+      st.isComplete && !st.gaveUp ? st.finishedTimeRemaining : 0;
     const breakdown = calculateRoundScore({
       track,
       foundMainArtist: st.foundMainArtist,
       foundFeaturedCount: st.foundFeaturedArtists.length,
       foundTitle: st.foundTitle,
-      timeRemaining: st.isComplete ? st.finishedTimeRemaining : 0,
+      timeRemaining: effectiveTimeRemaining,
       totalTime,
     });
 
@@ -331,7 +370,7 @@ export function commitSalonRound(params: {
       foundMainArtist: st.foundMainArtist,
       foundFeaturedArtists: st.foundFeaturedArtists,
       foundTitle: st.foundTitle,
-      timeRemaining: st.isComplete ? st.finishedTimeRemaining : 0,
+      timeRemaining: effectiveTimeRemaining,
       totalTime,
       skipped,
       breakdown,
@@ -408,7 +447,8 @@ export function buildRoundActivities(
       st.foundMainArtist ||
       st.foundFeaturedArtists.length > 0 ||
       st.foundTitle ||
-      st.qcmDone;
+      st.qcmDone ||
+      st.gaveUp;
     return {
       playerId: p.playerId,
       foundMainArtist: st.foundMainArtist,
@@ -416,19 +456,37 @@ export function buildRoundActivities(
       totalFeatsCount,
       foundTitle: st.foundTitle,
       isComplete: st.isComplete,
+      gaveUp: st.gaveUp,
       hasAnsweredAny,
       roundPoints: st.roundPoints,
     };
   });
 }
 
+export function getSalonReadyCounts(
+  players: SalonPlayerRecord[],
+  roundStates: Record<string, SalonPlayerRoundState>
+): { readyCount: number; connectedCount: number } {
+  const connected = players.filter((p) => p.connected);
+  const readyCount = connected.filter((p) => {
+    const st = roundStates[p.playerId];
+    return Boolean(st && (st.isComplete || st.gaveUp));
+  }).length;
+  return {
+    readyCount,
+    connectedCount: connected.length,
+  };
+}
+
 export function areAllConnectedPlayersComplete(
   players: SalonPlayerRecord[],
   roundStates: Record<string, SalonPlayerRoundState>
 ): boolean {
-  const connected = players.filter((p) => p.connected);
-  if (connected.length === 0) return false;
-  return connected.every((p) => roundStates[p.playerId]?.isComplete === true);
+  const { readyCount, connectedCount } = getSalonReadyCounts(
+    players,
+    roundStates
+  );
+  return connectedCount > 0 && readyCount >= connectedCount;
 }
 
 export function resetPlayersForReplay(

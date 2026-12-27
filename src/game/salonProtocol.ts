@@ -156,6 +156,7 @@ export interface SalonPlayerRoundState {
   qcmStep: QcmStep;
   qcmDone: boolean;
   isComplete: boolean;
+  gaveUp: boolean;
   roundPoints: number;
   finishedTimeRemaining: number;
 }
@@ -167,6 +168,7 @@ export interface SalonPlayerActivity {
   totalFeatsCount: number;
   foundTitle: boolean;
   isComplete: boolean;
+  gaveUp: boolean;
   hasAnsweredAny: boolean;
   roundPoints: number;
 }
@@ -220,6 +222,10 @@ export type ClientToHostMessage =
       choice: string;
     }
   | {
+      type: 'player:give_up';
+      roundIndex: number;
+    }
+  | {
       type: 'player:ping';
     };
 
@@ -257,11 +263,19 @@ export type HostToClientMessage =
       qcmQuestions: QcmRoundQuestions | null;
       playerState: SalonPlayerRoundState;
       totalScore: number;
+      readyCount: number;
+      connectedCount: number;
     }
   | {
       type: 'host:timer_sync';
       roundIndex: number;
       timeLeft: number;
+    }
+  | {
+      type: 'host:ready_sync';
+      roundIndex: number;
+      readyCount: number;
+      connectedCount: number;
     }
   | {
       type: 'host:guess_feedback';
@@ -279,6 +293,13 @@ export type HostToClientMessage =
       isCorrect: boolean;
       correctAnswer: string;
       playerState: SalonPlayerRoundState;
+    }
+  | {
+      type: 'host:give_up_ack';
+      roundIndex: number;
+      playerState: SalonPlayerRoundState;
+      readyCount: number;
+      connectedCount: number;
     }
   | {
       type: 'host:round_reveal';
