@@ -1188,3 +1188,420 @@ test('Salon give-up preserves partial points, locks guesses/QCM, counts toward e
   assert.equal(createInitialSalonRoundState().gaveUp, false);
 });
 
+test('iTunes URL builder uses limit=200 for full discography in both Group A and Group B', async () => {
+  const {
+    ITUNES_CATALOG_LIMIT,
+    buildItunesUrl,
+    buildItunesPopularitySearchUrl,
+  } = await import('./itunesClient');
+
+  assert.equal(ITUNES_CATALOG_LIMIT, 200);
+
+  const groupA = ARTISTS_CATALOG.find((a) => a.group === 'A' && a.itunesId)!;
+  const sch = ARTISTS_CATALOG.find((a) => a.name === 'SCH')!;
+
+  const groupAUrl = buildItunesUrl(groupA);
+  assert.ok(groupAUrl.includes(`lookup?id=${groupA.itunesId}`));
+  assert.ok(groupAUrl.includes('limit=200'));
+
+  const groupAPopUrl = buildItunesPopularitySearchUrl(groupA.name);
+  assert.ok(groupAPopUrl.includes('search?term='));
+  assert.ok(groupAPopUrl.includes('limit=200'));
+
+  const groupBUrl = buildItunesUrl(sch);
+  assert.ok(groupBUrl.includes('search?term=SCH'));
+  assert.ok(groupBUrl.includes('limit=200'));
+});
+
+test('popularity scoring ranks singles and top search hits ahead of deep album tracks, intros/outros, and bottom-200 cuts BEFORE shuffle', async () => {
+  const { buildSearchRankLookup } = await import('./itunesParser');
+  const werenoi = ARTISTS_CATALOG.find((a) => a.name === 'Werenoi')!;
+
+  const rawItems: RawItunesItem[] = [
+    // Deep album track #14, outro, bottom of search results
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 1001,
+      artistName: 'Werenoi',
+      trackName: 'Outro (Freestyle)',
+      collectionName: 'Pyramide',
+      trackNumber: 14,
+      previewUrl: 'https://example.com/1001.m4a',
+      releaseDate: '2024-02-16T08:00:00Z',
+    },
+    // Mid-album track #5
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 1002,
+      artistName: 'Werenoi',
+      trackName: 'Laboratoire',
+      collectionName: 'Pyramide',
+      trackNumber: 5,
+      previewUrl: 'https://example.com/1002.m4a',
+      releaseDate: '2024-02-16T08:00:00Z',
+    },
+    // Lead Single hit #1 in search
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 1003,
+      artistName: 'Werenoi',
+      trackName: 'Pyramide',
+      collectionName: 'Pyramide - Single',
+      trackNumber: 1,
+      previewUrl: 'https://example.com/1003.m4a',
+      releaseDate: '2024-02-01T08:00:00Z',
+    },
+    // Deep album cut #11
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 1004,
+      artistName: 'Werenoi',
+      trackName: 'Solitaire',
+      collectionName: 'Carré',
+      trackNumber: 11,
+      previewUrl: 'https://example.com/1004.m4a',
+      releaseDate: '2023-03-10T08:00:00Z',
+    },
+  ];
+
+  // Simulate iTunes Search order: 1003 is #0 (biggest hit), 1002 is #1, 1004 is #2, 1001 is #3
+  const searchLookup = buildSearchRankLookup([
+    rawItems[2],
+    rawItems[1],
+    rawItems[3],
+    rawItems[0],
+  ]);
+
+  const ranked = parseItunesTracksForArtist(rawItems, werenoi, searchLookup);
+
+  assert.equal(ranked.length, 4);
+  assert.equal(ranked[0].trackId, 1003); // Lead single #1
+  assert.equal(ranked[0].popularityRank, 0);
+  assert.equal(ranked[0].popularityPercentile, 0);
+  assert.equal(ranked[1].trackId, 1002); // Mid album track #2
+  assert.equal(ranked[2].trackId, 1004); // Deep album cut #3
+  assert.equal(ranked[3].trackId, 1001); // Outro freestyle deep cut #4
+  assert.equal(ranked[3].popularityPercentile, 1);
+  assert.ok(
+    (ranked[0].popularityScore ?? 0) > (ranked[3].popularityScore ?? 0)
+  );
+});
+
+test('difficulty pool filtering separates Easy hits, Normal stratified mix, Hard mid/deep cuts, and Legend bottom-40% deep cuts (including single-artist Werenoi)', async () => {
+  const {
+    filterArtistCatalogByDifficulty,
+    getTrackPopularityTier,
+    sortAndRankByPopularity,
+  } = await import('./difficulty');
+  const { selectBalancedTracks } = await import('./itunesClient');
+
+  // Create a 30-track ranked catalog for a single artist (Werenoi)
+  const rawTracks: NormalizedTrack[] = Array.from({ length: 30 }, (_, i) => ({
+    trackId: 5000 + i,
+    sourceArtistName: 'Werenoi',
+    rawArtistName: 'Werenoi',
+    rawTrackName: `Track ${i + 1}`,
+    mainArtist: 'Werenoi',
+    featuredArtists: i % 5 === 0 ? ['SDM'] : [],
+    cleanTitle: `Track ${i + 1}`,
+    albumName: i < 10 ? 'Pyramide' : i < 20 ? 'Carré' : 'Telegram',
+    previewUrl: `https://example.com/${5000 + i}.m4a`,
+    artworkUrl: `https://example.com/${5000 + i}.jpg`,
+    releaseYear: '2024',
+    trackNumber: (i % 15) + 1,
+    popularityScore: 1000 - i * 25, // strictly descending popularity
+  }));
+
+  const ranked = sortAndRankByPopularity(rawTracks);
+  const map = new Map<string, NormalizedTrack[]>([['Werenoi', ranked]]);
+
+  // Easy: Top 20% = 6 tracks (ranks 0..5)
+  const easyPool = filterArtistCatalogByDifficulty(ranked, 'easy');
+  assert.equal(easyPool.length, 6);
+  assert.ok(easyPool.every((t) => (t.popularityRank ?? 99) < 6));
+
+  // Hard: Excludes Top 20% hits (rank >= 6) and selects 20%..85%
+  const hardPool = filterArtistCatalogByDifficulty(ranked, 'hard');
+  assert.ok(hardPool.length >= 15);
+  assert.ok(hardPool.every((t) => (t.popularityRank ?? 0) >= 6));
+  const hardSelected = selectBalancedTracks(map, 10, false, undefined, 'hard');
+  assert.equal(hardSelected.length, 10);
+  assert.ok(
+    hardSelected.every((t) => (t.popularityRank ?? 0) >= 6),
+    'Hard mode must exclude the Top 20% biggest hits'
+  );
+
+  // Legend: Bottom 40% least popular (ranks 18..29)
+  const legendPool = filterArtistCatalogByDifficulty(ranked, 'legend');
+  assert.equal(legendPool.length, 12);
+  assert.ok(legendPool.every((t) => (t.popularityRank ?? 0) >= 18));
+  const legendSelected = selectBalancedTracks(
+    map,
+    10,
+    false,
+    undefined,
+    'legend'
+  );
+  assert.equal(legendSelected.length, 10);
+  assert.ok(
+    legendSelected.every((t) => (t.popularityRank ?? 0) >= 18),
+    'Legend mode must draw exclusively from the bottom 40% deep cuts when catalog is large enough'
+  );
+
+  // Normal: Stratified mix across hits (~35%), mid (~35%), and deep (~30%)
+  const normalSelected = selectBalancedTracks(
+    map,
+    20,
+    false,
+    undefined,
+    'normal'
+  );
+  assert.equal(normalSelected.length, 20);
+  const tierCounts = { hit: 0, mid: 0, deep: 0 };
+  for (const t of normalSelected) {
+    tierCounts[getTrackPopularityTier(t)] += 1;
+  }
+  assert.ok(tierCounts.hit >= 5, `Expected >=5 hits in Normal mix, got ${tierCounts.hit}`);
+  assert.ok(tierCounts.mid >= 5, `Expected >=5 mid-tier tracks in Normal mix, got ${tierCounts.mid}`);
+  assert.ok(tierCounts.deep >= 4, `Expected >=4 deep cuts in Normal mix, got ${tierCounts.deep}`);
+
+  // Small catalog fallback (4 tracks) never crashes or returns empty in Legend/Hard
+  const tinyCatalog = sortAndRankByPopularity(rawTracks.slice(0, 4));
+  assert.ok(filterArtistCatalogByDifficulty(tinyCatalog, 'easy').length === 4);
+  assert.ok(filterArtistCatalogByDifficulty(tinyCatalog, 'hard').length >= 2);
+  assert.ok(filterArtistCatalogByDifficulty(tinyCatalog, 'legend').length >= 2);
+});
+
+test('audio playback profile applies start offsets and 12s Legend clip cap accurately', async () => {
+  const { pickAudioPlaybackProfile } = await import('./difficulty');
+
+  const easy = pickAudioPlaybackProfile('easy', () => 0.5);
+  assert.deepEqual(easy, {
+    startOffsetSec: 0,
+    maxListenDurationSec: null,
+    shouldLoopWhileGuessing: true,
+  });
+
+  const normal = pickAudioPlaybackProfile('normal', () => 0.5);
+  assert.deepEqual(normal, {
+    startOffsetSec: 0,
+    maxListenDurationSec: null,
+    shouldLoopWhileGuessing: true,
+  });
+
+  const hardMin = pickAudioPlaybackProfile('hard', () => 0);
+  const hardMax = pickAudioPlaybackProfile('hard', () => 0.999);
+  assert.ok(hardMin.startOffsetSec >= 6 && hardMin.startOffsetSec <= 13);
+  assert.ok(hardMax.startOffsetSec >= 6 && hardMax.startOffsetSec <= 13);
+  assert.equal(hardMin.maxListenDurationSec, null);
+  assert.equal(hardMin.shouldLoopWhileGuessing, true);
+
+  const legendMin = pickAudioPlaybackProfile('legend', () => 0);
+  const legendMax = pickAudioPlaybackProfile('legend', () => 0.999);
+  assert.ok(legendMin.startOffsetSec >= 8 && legendMin.startOffsetSec <= 15);
+  assert.ok(legendMax.startOffsetSec >= 8 && legendMax.startOffsetSec <= 15);
+  assert.equal(legendMin.maxListenDurationSec, 12);
+  assert.equal(legendMin.shouldLoopWhileGuessing, false);
+});
+
+test('fuzzy matcher adapts typo tolerance per difficulty while preserving all aliases in Legend mode', () => {
+  // 2-typo error on a 10-letter word ("Laboratoire" -> "Laboratire" = dist 1, "Labratire" = dist 2)
+  assert.equal(isFuzzyMatch('Labratire', 'Laboratoire', false, 'easy'), true);
+  assert.equal(isFuzzyMatch('Labratire', 'Laboratoire', false, 'normal'), true);
+  assert.equal(isFuzzyMatch('Labratire', 'Laboratoire', false, 'legend'), false);
+
+  // 1-typo error on 5+ letter word is still accepted in Legend mode
+  assert.equal(isFuzzyMatch('Werenoy', 'Werenoi', true, 'legend'), true);
+
+  // Aliases remain fully accepted in Legend mode
+  const boobaTrack: NormalizedTrack = {
+    trackId: 7777,
+    sourceArtistName: 'Booba',
+    rawArtistName: 'Booba',
+    rawTrackName: 'Madrina (feat. La Mano 1.9)',
+    mainArtist: 'Booba',
+    featuredArtists: ['La Mano 1.9'],
+    cleanTitle: 'Madrina',
+    albumName: 'Ultra',
+    previewUrl: 'https://example.com/7777.m4a',
+    artworkUrl: 'https://example.com/7777.jpg',
+    releaseYear: '2024',
+  };
+
+  const aliasMatch = evaluateFreeGuess(
+    'B2O',
+    boobaTrack,
+    { mainArtist: false, featuredArtists: [], title: false },
+    'legend'
+  );
+  assert.equal(aliasMatch.matchedMainArtist, true);
+
+  const featAliasMatch = evaluateFreeGuess(
+    'La Mano',
+    boobaTrack,
+    { mainArtist: true, featuredArtists: [], title: false },
+    'legend'
+  );
+  assert.deepEqual(featAliasMatch.matchedFeaturedArtists, ['La Mano 1.9']);
+
+  // 2 typos on "Madrina" ("Mdrna") rejected in Legend, accepted in Easy
+  assert.equal(isFuzzyMatch('Mdrna', 'Madrina', false, 'legend'), false);
+  assert.equal(isFuzzyMatch('Mdrna', 'Madrina', false, 'easy'), true);
+});
+
+test('scoring applies difficulty multipliers (x1, x1, x1.25, x1.5) in Solo and Mode Salon', async () => {
+  const { applySalonFreeGuess, commitSalonRound, createInitialSalonRoundState, upsertSalonPlayer } =
+    await import('./salonState');
+
+  const track: NormalizedTrack = {
+    trackId: 8888,
+    sourceArtistName: 'Ninho',
+    rawArtistName: 'Ninho',
+    rawTrackName: 'Jefe',
+    mainArtist: 'Ninho',
+    featuredArtists: [],
+    cleanTitle: 'Jefe',
+    albumName: 'Jefe',
+    previewUrl: 'https://example.com/8888.m4a',
+    artworkUrl: 'https://example.com/8888.jpg',
+    releaseYear: '2024',
+  };
+
+  // Base full combo with 0 speed bonus = 100 + 100 + 50 = 250
+  const easy = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 0,
+    totalTime: 30,
+    difficulty: 'easy',
+  });
+  assert.equal(easy.total, 250);
+  assert.equal(easy.multiplier, 1);
+
+  const normal = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 0,
+    totalTime: 30,
+    difficulty: 'normal',
+  });
+  assert.equal(normal.total, 250);
+  assert.equal(normal.multiplier, 1);
+
+  const hard = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 0,
+    totalTime: 30,
+    difficulty: 'hard',
+  });
+  assert.equal(hard.total, 313); // Math.round(250 * 1.25)
+  assert.equal(hard.multiplier, 1.25);
+
+  const legend = calculateRoundScore({
+    track,
+    foundMainArtist: true,
+    foundFeaturedCount: 0,
+    foundTitle: true,
+    timeRemaining: 0,
+    totalTime: 30,
+    difficulty: 'legend',
+  });
+  assert.equal(legend.total, 375); // Math.round(250 * 1.5)
+  assert.equal(legend.multiplier, 1.5);
+
+  // Mode Salon applies Legend x1.5 multiplier identically
+  const { players } = upsertSalonPlayer([], {
+    playerId: 'p1',
+    name: 'Kenza',
+    colorId: 'emerald',
+    avatarId: 'crown',
+  });
+  let st = createInitialSalonRoundState();
+  st = applySalonFreeGuess({
+    guessText: 'Ninho',
+    track,
+    currentState: st,
+    timeLeft: 0,
+    totalTime: 30,
+    difficulty: 'legend',
+  }).nextState;
+  st = applySalonFreeGuess({
+    guessText: 'Jefe',
+    track,
+    currentState: st,
+    timeLeft: 0,
+    totalTime: 30,
+    difficulty: 'legend',
+  }).nextState;
+  assert.equal(st.roundPoints, 375);
+
+  const committed = commitSalonRound({
+    players,
+    roundStates: { p1: st },
+    track,
+    totalTime: 30,
+    skipped: false,
+    difficulty: 'legend',
+  });
+  assert.equal(committed.leaderboard[0].lastRoundPoints, 375);
+});
+
+test('QCM builder in Legend mode prioritizes same-album deep-cut distractors from the same artist', () => {
+  const makeTrack = (
+    id: number,
+    title: string,
+    album: string,
+    pct: number
+  ): NormalizedTrack => ({
+    trackId: id,
+    sourceArtistName: 'Werenoi',
+    rawArtistName: 'Werenoi',
+    rawTrackName: title,
+    mainArtist: 'Werenoi',
+    featuredArtists: [],
+    cleanTitle: title,
+    albumName: album,
+    previewUrl: `https://example.com/${id}.m4a`,
+    artworkUrl: `https://example.com/${id}.jpg`,
+    releaseYear: '2024',
+    popularityPercentile: pct,
+  });
+
+  const target = makeTrack(1, 'Solitaire', 'Pyramide', 0.85);
+  const sameAlbumDeep = [
+    makeTrack(2, 'Laboratoire', 'Pyramide', 0.82),
+    makeTrack(3, 'Maudit', 'Pyramide', 0.88),
+    makeTrack(4, 'Chaleur', 'Pyramide', 0.8),
+  ];
+  const otherAlbumHits = [
+    makeTrack(5, 'Ciao', 'Carré', 0.02),
+    makeTrack(6, 'Chemin d or', 'Carré', 0.05),
+    makeTrack(7, 'Escorte', 'Telegram', 0.08),
+  ];
+  const all = [target, ...sameAlbumDeep, ...otherAlbumHits];
+  const map = new Map<string, NormalizedTrack[]>([['Werenoi', all]]);
+
+  const qcm = buildQcmQuestions(target, map, all, () => 0.3, 'legend');
+  assert.equal(qcm.titleChoices.length, 4);
+  assert.ok(qcm.titleChoices.includes('Solitaire'));
+  // All 3 distractors should come from same-album deep cuts rather than other-album hits
+  for (const title of ['Laboratoire', 'Maudit', 'Chaleur']) {
+    assert.ok(
+      qcm.titleChoices.includes(title),
+      `Expected Legend QCM to include same-album deep cut "${title}", got ${qcm.titleChoices.join(', ')}`
+    );
+  }
+});
+
+

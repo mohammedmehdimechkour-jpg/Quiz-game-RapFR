@@ -14,6 +14,7 @@ import { shouldUnlockJamalEasterEgg } from '../game/easterEgg';
 import { calculateRank } from '../game/scoring';
 import { GameConfig, RoundOutcome } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
+import { DifficultyBadge } from './DifficultyBadge';
 import { Equalizer } from './Equalizer';
 import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 
@@ -103,6 +104,8 @@ export function ResultsScreen({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-400">
                 <span>Partie 1 — Rap FR</span>
+                <span aria-hidden="true">·</span>
+                <DifficultyBadge difficulty={config.difficulty} showMultiplier />
                 <span aria-hidden="true">·</span>
                 <span>{outcomes.length} pistes jouées</span>
                 {isNewRecord && summary.totalScore > 0 && (

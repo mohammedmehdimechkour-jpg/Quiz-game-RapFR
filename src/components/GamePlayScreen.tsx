@@ -5,6 +5,7 @@ import {
   Check,
   Disc3,
   Eye,
+  Flame,
   LogOut,
   Pause,
   Play,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { FALLBACK_VINYL_IMAGE } from '../game/artists';
+import { getDifficultyMeta, pickAudioPlaybackProfile } from '../game/difficulty';
 import { evaluateFreeGuess } from '../game/matcher';
 import { buildQcmQuestions } from '../game/qcm';
 import { calculateRoundScore } from '../game/scoring';
@@ -26,6 +28,7 @@ import {
   RoundOutcome,
 } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
+import { DifficultyBadge } from './DifficultyBadge';
 import { Equalizer } from './Equalizer';
 
 interface GamePlayScreenProps {
@@ -93,6 +96,9 @@ export function GamePlayScreen({
   const totalRounds = tracks.length;
   const hasFeats = currentTrack.featuredArtists.length > 0;
   const totalArtistsToFind = 1 + currentTrack.featuredArtists.length;
+  const diffMeta = getDifficultyMeta(config.difficulty);
+  const hideLetterHints = diffMeta.hideLetterHints && phase === 'guessing';
+  const hideFeatBanner = diffMeta.hideFeatBanner && phase === 'guessing';
 
   const runningScore = useMemo(() => {
     const pastScore = outcomes.reduce((sum, o) => sum + o.breakdown.total, 0);
@@ -101,8 +107,20 @@ export function GamePlayScreen({
 
   const qcmQuestions = useMemo(() => {
     if (config.answerMode !== 'qcm') return null;
-    return buildQcmQuestions(currentTrack, artistTracksMap, allPoolTracks);
-  }, [config.answerMode, currentTrack, artistTracksMap, allPoolTracks]);
+    return buildQcmQuestions(
+      currentTrack,
+      artistTracksMap,
+      allPoolTracks,
+      Math.random,
+      config.difficulty
+    );
+  }, [
+    config.answerMode,
+    config.difficulty,
+    currentTrack,
+    artistTracksMap,
+    allPoolTracks,
+  ]);
 
   const clearQcmTimer = useCallback(() => {
     if (qcmTimerRef.current !== null) {
@@ -134,6 +152,7 @@ export function GamePlayScreen({
         foundTitle: finalState.title,
         timeRemaining: finalState.remaining,
         totalTime: config.timerSeconds,
+        difficulty: config.difficulty,
       });
 
       const outcome: RoundOutcome = {
@@ -158,7 +177,7 @@ export function GamePlayScreen({
         playComboChime(sfxVolumeRef.current);
       }
     },
-    [clearQcmTimer, config.timerSeconds, currentTrack]
+    [clearQcmTimer, config.difficulty, config.timerSeconds, currentTrack]
   );
 
   // Start / reset round whenever roundIndex changes
@@ -180,8 +199,18 @@ export function GamePlayScreen({
     setCoverFailed(false);
     setCurrentOutcome(null);
 
-    // Play current track automatically via single HTML5 Audio controller (loop while guessing for 40s rounds)
-    audio.playTrack(currentTrack.previewUrl, true, true);
+    // Play current track automatically via single HTML5 Audio controller
+    // Easy/Normal start at 0s and loop for 40s rounds; Hard starts at 6-13s; Legend starts at 8-15s with 12s clip cap
+    const profile = pickAudioPlaybackProfile(config.difficulty);
+    audio.playTrack(
+      currentTrack.previewUrl,
+      true,
+      profile.shouldLoopWhileGuessing,
+      {
+        startOffsetSec: profile.startOffsetSec,
+        maxListenDurationSec: profile.maxListenDurationSec,
+      }
+    );
 
     if (config.answerMode === 'free') {
       window.setTimeout(() => {
@@ -195,10 +224,15 @@ export function GamePlayScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roundIndex, currentTrack?.trackId]);
 
-  const { setLoop } = audio;
+  const { setLoop, clearClipLimit } = audio;
   useEffect(() => {
-    setLoop(phase === 'guessing');
-  }, [phase, setLoop]);
+    if (phase === 'revealed') {
+      clearClipLimit();
+      setLoop(false);
+    } else {
+      setLoop(diffMeta.maxListenDurationSec === null);
+    }
+  }, [phase, setLoop, clearClipLimit, diffMeta.maxListenDurationSec]);
 
   // Keep latest found state in a ref so timer expiration reads exact values without restarting the timer
   const foundRef = useRef({
@@ -266,11 +300,16 @@ export function GamePlayScreen({
     e.preventDefault();
     if (phase !== 'guessing' || !guessText.trim()) return;
 
-    const result = evaluateFreeGuess(guessText, currentTrack, {
-      mainArtist: foundMainArtist,
-      featuredArtists: foundFeaturedArtists,
-      title: foundTitle,
-    });
+    const result = evaluateFreeGuess(
+      guessText,
+      currentTrack,
+      {
+        mainArtist: foundMainArtist,
+        featuredArtists: foundFeaturedArtists,
+        title: foundTitle,
+      },
+      config.difficulty
+    );
 
     if (result.matchedAny) {
       const nextMain = foundMainArtist || result.matchedMainArtist;
@@ -428,10 +467,11 @@ export function GamePlayScreen({
       <div className="mx-auto flex w-full max-w-5xl flex-col px-5 py-6 sm:px-8 sm:py-8">
         {/* Compact Game HUD Header */}
         <header className="mb-6 flex items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5">
             <span className="font-mono text-sm font-semibold tabular-nums text-white">
               Piste {roundIndex + 1} / {totalRounds}
             </span>
+            <DifficultyBadge difficulty={config.difficulty} showMultiplier />
             <span className="hidden text-zinc-600 sm:inline" aria-hidden="true">
               ·
             </span>
@@ -496,11 +536,15 @@ export function GamePlayScreen({
                       <Equalizer
                         active={audio.isPlaying}
                         size="sm"
-                        tone={hasFeats ? 'gold' : 'emerald'}
+                        tone={hasFeats && !hideFeatBanner ? 'gold' : 'emerald'}
                       />
                     </div>
                     <p className="mt-2 hidden text-xs font-medium tracking-wide text-zinc-200 lg:block">
-                      {audio.isPlaying ? 'Écoute en cours…' : 'Audio en pause'}
+                      {audio.clipEnded && phase === 'guessing'
+                        ? 'Extrait terminé'
+                        : audio.isPlaying
+                          ? 'Écoute en cours…'
+                          : 'Audio en pause'}
                     </p>
                   </div>
                 )}
@@ -623,12 +667,34 @@ export function GamePlayScreen({
 
             {/* Audio Controls Bar */}
             <div className="rounded-xl border border-white/[0.08] bg-[#14161B] p-4">
+              {phase === 'guessing' && audio.clipMaxDuration !== null && (
+                <div
+                  data-testid="legend-short-clip-badge"
+                  className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-gradient-to-r from-amber-500/15 to-rose-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>Extrait court {audio.clipMaxDuration}s — Mode Légende</span>
+                  </span>
+                  {audio.clipEnded && (
+                    <span className="font-mono text-[11px] text-rose-300">
+                      Terminé
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-3.5">
                 <button
                   type="button"
+                  disabled={
+                    phase === 'guessing' &&
+                    audio.clipEnded &&
+                    audio.clipMaxDuration !== null
+                  }
                   onClick={audio.togglePlayPause}
                   aria-label={audio.isPlaying ? 'Mettre en pause' : 'Lire l’extrait'}
-                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
                 >
                   {audio.isPlaying ? (
                     <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -644,13 +710,17 @@ export function GamePlayScreen({
                   {/* Seekable audio progress */}
                   <button
                     type="button"
+                    disabled={phase === 'guessing' && audio.clipMaxDuration !== null}
                     aria-label="Progression de l'extrait audio"
                     onClick={(e) => {
+                      if (phase === 'guessing' && audio.clipMaxDuration !== null) {
+                        return;
+                      }
                       const rect = e.currentTarget.getBoundingClientRect();
                       const ratio = (e.clientX - rect.left) / rect.width;
                       audio.seekTo(ratio);
                     }}
-                    className="group relative flex h-5 w-full cursor-pointer items-center"
+                    className="group relative flex h-5 w-full cursor-pointer items-center disabled:cursor-default"
                   >
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                       <div
@@ -718,8 +788,8 @@ export function GamePlayScreen({
             aria-label="Zone de réponse"
             className="flex flex-col gap-5 lg:col-span-7"
           >
-            {/* FEAT DÉTECTÉ Prominent Banner */}
-            {hasFeats && (
+            {/* FEAT DÉTECTÉ Prominent Banner (hidden during guessing in Legend mode) */}
+            {hasFeats && !hideFeatBanner && (
               <div
                 data-testid="feat-detected-banner"
                 className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/35 bg-amber-500/10 px-4 py-3"
@@ -794,7 +864,9 @@ export function GamePlayScreen({
                       <div className="truncate text-sm font-semibold text-white">
                         {foundMainArtist || phase === 'revealed'
                           ? currentTrack.mainArtist
-                          : '••••••••'}
+                          : hideLetterHints
+                            ? 'À trouver'
+                            : '••••••••'}
                       </div>
                     </div>
                   </div>
@@ -807,9 +879,12 @@ export function GamePlayScreen({
                   </span>
                 </div>
 
-                {/* Featured Artist Slots */}
+                {/* Featured Artist Slots (hidden while unfound in Legend mode) */}
                 {currentTrack.featuredArtists.map((featName, idx) => {
                   const isFound = foundFeaturedArtists.includes(featName);
+                  if (hideFeatBanner && !isFound) {
+                    return null;
+                  }
                   return (
                     <div
                       key={`${featName}-${idx}`}
@@ -851,7 +926,9 @@ export function GamePlayScreen({
                           <div className="truncate text-sm font-semibold text-white">
                             {isFound || phase === 'revealed'
                               ? featName
-                              : '••••••••'}
+                              : hideLetterHints
+                                ? 'À trouver'
+                                : '••••••••'}
                           </div>
                         </div>
                       </div>
@@ -903,7 +980,9 @@ export function GamePlayScreen({
                       <div className="truncate text-sm font-semibold text-white">
                         {foundTitle || phase === 'revealed'
                           ? currentTrack.cleanTitle
-                          : '••••••••••••'}
+                          : hideLetterHints
+                            ? 'À trouver'
+                            : '••••••••••••'}
                       </div>
                     </div>
                   </div>
@@ -926,8 +1005,11 @@ export function GamePlayScreen({
                     htmlFor="blindtest-guess-input"
                     className="text-xs font-medium text-zinc-300"
                   >
-                    Ta réponse (valide avec Entrée — tolère fautes de frappe et
-                    alias)
+                    {config.difficulty === 'easy'
+                      ? 'Ta réponse (valide avec Entrée — tolérance large sur les fautes et alias)'
+                      : config.difficulty === 'legend'
+                        ? 'Ta réponse (valide avec Entrée — tolérance stricte : 1 faute max, alias acceptés)'
+                        : 'Ta réponse (valide avec Entrée — tolère fautes de frappe et alias)'}
                   </label>
                   <div className="flex flex-col gap-2.5 sm:flex-row">
                     <input
@@ -1160,6 +1242,19 @@ export function GamePlayScreen({
                       </span>
                       <span className="text-amber-300">
                         Rapidité +{currentOutcome.breakdown.speedBonus}
+                      </span>
+                    </>
+                  )}
+                  {(currentOutcome.breakdown.multiplier ?? 1) > 1 && (
+                    <>
+                      <span className="text-zinc-700" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        data-testid="round-multiplier"
+                        className="font-semibold text-orange-300"
+                      >
+                        ×{currentOutcome.breakdown.multiplier}
                       </span>
                     </>
                   )}

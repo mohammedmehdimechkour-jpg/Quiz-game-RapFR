@@ -1,4 +1,10 @@
-import { AnswerMode, QcmRoundQuestions, QcmStep, RankTitle } from './types';
+import {
+  AnswerMode,
+  DifficultyLevel,
+  QcmRoundQuestions,
+  QcmStep,
+  RankTitle,
+} from './types';
 
 export const MAX_SALON_PLAYERS = 6;
 export const ROOM_CODE_LENGTH = 4;
@@ -134,6 +140,7 @@ export function formatOrdinalFr(position: number): string {
 export interface SalonConfigSummary {
   filterLabel: string;
   answerMode: AnswerMode;
+  difficulty: DifficultyLevel;
   trackCount: number;
   timerSeconds: number;
 }
@@ -259,6 +266,7 @@ export type HostToClientMessage =
       timerSeconds: number;
       timeLeft: number;
       answerMode: AnswerMode;
+      difficulty: DifficultyLevel;
       featCount: number;
       qcmQuestions: QcmRoundQuestions | null;
       playerState: SalonPlayerRoundState;
@@ -319,6 +327,7 @@ export type HostToClientMessage =
       yourTotalScore: number;
       yourRankTitle: RankTitle;
       isJamalUnlocked?: boolean;
+      difficulty: DifficultyLevel;
       totalTracks: number;
     }
   | {

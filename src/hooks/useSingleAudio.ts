@@ -5,6 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const SILENT_UNLOCK_WAV =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
+export interface PlayTrackOptions {
+  startOffsetSec?: number;
+  maxListenDurationSec?: number | null;
+}
+
 export interface SingleAudioController {
   currentUrl: string | null;
   isPlaying: boolean;
@@ -15,9 +20,17 @@ export interface SingleAudioController {
   isMuted: boolean;
   autoplayBlocked: boolean;
   audioError: string | null;
+  clipMaxDuration: number | null;
+  clipEnded: boolean;
   unlockAudio: () => void;
-  playTrack: (url: string, autoPlay?: boolean, loop?: boolean) => void;
+  playTrack: (
+    url: string,
+    autoPlay?: boolean,
+    loop?: boolean,
+    options?: PlayTrackOptions
+  ) => void;
   setLoop: (loop: boolean) => void;
+  clearClipLimit: () => void;
   togglePlayPause: () => void;
   stopAudio: () => void;
   setVolume: (value: number) => void;
@@ -32,6 +45,13 @@ export function useSingleAudio(): SingleAudioController {
   const isMutedRef = useRef<boolean>(false);
   const loopRef = useRef<boolean>(false);
 
+  // Post-metadata start offset & Legend short-clip tracking
+  const pendingStartOffsetRef = useRef<number>(0);
+  const appliedStartOffsetRef = useRef<number>(0);
+  const offsetAppliedRef = useRef<boolean>(true);
+  const maxListenDurationRef = useRef<number | null>(null);
+  const clipEndedRef = useRef<boolean>(false);
+
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLooping, setIsLooping] = useState(false);
@@ -41,6 +61,8 @@ export function useSingleAudio(): SingleAudioController {
   const [isMuted, setIsMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  const [clipMaxDuration, setClipMaxDuration] = useState<number | null>(null);
+  const [clipEnded, setClipEnded] = useState(false);
 
   // Initialize single shared HTML5 Audio instance once (explicitly NO crossOrigin attribute)
   useEffect(() => {
@@ -52,11 +74,65 @@ export function useSingleAudio(): SingleAudioController {
 
     const isSilentUnlock = () => audio.src === SILENT_UNLOCK_WAV;
 
+    const applyPendingStartOffset = () => {
+      if (isSilentUnlock()) return;
+      if (offsetAppliedRef.current) return;
+      const requested = pendingStartOffsetRef.current;
+      if (requested <= 0) {
+        offsetAppliedRef.current = true;
+        appliedStartOffsetRef.current = 0;
+        return;
+      }
+
+      const dur =
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : 30;
+      const maxSafeOffset = Math.max(0, dur - 2);
+      const safeOffset = Math.min(requested, maxSafeOffset);
+
+      try {
+        audio.currentTime = safeOffset;
+        appliedStartOffsetRef.current = safeOffset;
+        offsetAppliedRef.current = true;
+        setCurrentTime(safeOffset);
+      } catch {
+        // Retry once media reaches canplay/timeupdate
+      }
+    };
+
     const handleTimeUpdate = () => {
       if (isSilentUnlock()) return;
-      setCurrentTime(audio.currentTime || 0);
+
+      if (
+        !offsetAppliedRef.current &&
+        pendingStartOffsetRef.current > 0 &&
+        audio.readyState >= 1
+      ) {
+        applyPendingStartOffset();
+        return;
+      }
+
+      const nowTime = audio.currentTime || 0;
+      setCurrentTime(nowTime);
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
+      }
+
+      // Enforce Legend short-clip auto-pause without stopping the round timer
+      const maxListen = maxListenDurationRef.current;
+      if (
+        maxListen !== null &&
+        !clipEndedRef.current &&
+        offsetAppliedRef.current
+      ) {
+        const stopAt = appliedStartOffsetRef.current + maxListen;
+        if (nowTime >= stopAt) {
+          clipEndedRef.current = true;
+          setClipEnded(true);
+          audio.pause();
+          setIsPlaying(false);
+        }
       }
     };
 
@@ -65,10 +141,21 @@ export function useSingleAudio(): SingleAudioController {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
       }
+      applyPendingStartOffset();
+    };
+
+    const handleCanPlay = () => {
+      if (isSilentUnlock()) return;
+      applyPendingStartOffset();
     };
 
     const handlePlay = () => {
       if (isSilentUnlock()) return;
+      if (clipEndedRef.current && maxListenDurationRef.current !== null) {
+        audio.pause();
+        setIsPlaying(false);
+        return;
+      }
       setIsPlaying(true);
       setAutoplayBlocked(false);
       setAudioError(null);
@@ -81,6 +168,14 @@ export function useSingleAudio(): SingleAudioController {
 
     const handleEnded = () => {
       if (isSilentUnlock()) return;
+
+      if (maxListenDurationRef.current !== null) {
+        clipEndedRef.current = true;
+        setClipEnded(true);
+        setIsPlaying(false);
+        return;
+      }
+
       // Fallback loop restart in case a browser fires `ended` while looping is active
       if (loopRef.current && audio.src) {
         audio.currentTime = 0;
@@ -106,6 +201,7 @@ export function useSingleAudio(): SingleAudioController {
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
     audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('canplay', handleCanPlay);
     audio.addEventListener('play', handlePlay);
     audio.addEventListener('pause', handlePause);
     audio.addEventListener('ended', handleEnded);
@@ -118,6 +214,7 @@ export function useSingleAudio(): SingleAudioController {
       audio.load();
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('canplay', handleCanPlay);
       audio.removeEventListener('play', handlePlay);
       audio.removeEventListener('pause', handlePause);
       audio.removeEventListener('ended', handleEnded);
@@ -125,12 +222,26 @@ export function useSingleAudio(): SingleAudioController {
     };
   }, []);
 
+  const clearClipLimit = useCallback(() => {
+    maxListenDurationRef.current = null;
+    clipEndedRef.current = false;
+    setClipMaxDuration(null);
+    setClipEnded(false);
+  }, []);
+
   const stopAudio = useCallback(() => {
     const audio = audioRef.current;
     playSessionIdRef.current += 1;
     lastUrlRef.current = null;
     loopRef.current = false;
+    pendingStartOffsetRef.current = 0;
+    appliedStartOffsetRef.current = 0;
+    offsetAppliedRef.current = true;
+    maxListenDurationRef.current = null;
+    clipEndedRef.current = false;
     setIsLooping(false);
+    setClipMaxDuration(null);
+    setClipEnded(false);
     if (!audio) return;
     audio.loop = false;
     audio.pause();
@@ -144,11 +255,12 @@ export function useSingleAudio(): SingleAudioController {
   }, []);
 
   const setLoop = useCallback((loop: boolean) => {
-    loopRef.current = loop;
-    setIsLooping(loop);
+    const effectiveLoop = maxListenDurationRef.current !== null ? false : loop;
+    loopRef.current = effectiveLoop;
+    setIsLooping(effectiveLoop);
     const audio = audioRef.current;
     if (audio && audio.src !== SILENT_UNLOCK_WAV) {
-      audio.loop = loop;
+      audio.loop = effectiveLoop;
     }
   }, []);
 
@@ -187,73 +299,55 @@ export function useSingleAudio(): SingleAudioController {
     }
   }, []);
 
-  const playTrack = useCallback((url: string, autoPlay = true, loop = false) => {
-    const audio = audioRef.current;
-    if (!audio || !url) return;
+  const playTrack = useCallback(
+    (
+      url: string,
+      autoPlay = true,
+      loop = false,
+      options?: PlayTrackOptions
+    ) => {
+      const audio = audioRef.current;
+      if (!audio || !url) return;
 
-    const sessionId = ++playSessionIdRef.current;
-    lastUrlRef.current = url;
-    loopRef.current = loop;
-    setIsLooping(loop);
+      const startOffset =
+        options?.startOffsetSec && options.startOffsetSec > 0
+          ? options.startOffsetSec
+          : 0;
+      const maxListen =
+        options?.maxListenDurationSec && options.maxListenDurationSec > 0
+          ? options.maxListenDurationSec
+          : null;
+      const effectiveLoop = maxListen !== null ? false : loop;
 
-    // Guarantee single track playback: pause, reset, and reload source cleanly without crossOrigin
-    audio.pause();
-    audio.removeAttribute('crossorigin');
-    audio.loop = loop;
-    audio.muted = isMutedRef.current;
-    audio.currentTime = 0;
-    setCurrentTime(0);
-    setDuration(30);
-    setAudioError(null);
-    setAutoplayBlocked(false);
+      const sessionId = ++playSessionIdRef.current;
+      lastUrlRef.current = url;
+      loopRef.current = effectiveLoop;
+      pendingStartOffsetRef.current = startOffset;
+      appliedStartOffsetRef.current = 0;
+      offsetAppliedRef.current = startOffset <= 0;
+      maxListenDurationRef.current = maxListen;
+      clipEndedRef.current = false;
 
-    audio.src = url;
-    audio.load();
-    setCurrentUrl(url);
+      setIsLooping(effectiveLoop);
+      setClipMaxDuration(maxListen);
+      setClipEnded(false);
 
-    if (autoPlay) {
-      const promise = audio.play();
-      if (promise !== undefined) {
-        promise
-          .then(() => {
-            if (playSessionIdRef.current !== sessionId) return;
-            setIsPlaying(true);
-            setAutoplayBlocked(false);
-            setAudioError(null);
-          })
-          .catch((err: unknown) => {
-            if (playSessionIdRef.current !== sessionId) return;
-            setIsPlaying(false);
-            const name = err instanceof Error ? err.name : '';
-            if (name === 'AbortError') return;
-            if (name === 'NotAllowedError') {
-              setAutoplayBlocked(true);
-            } else {
-              setAutoplayBlocked(true);
-            }
-          });
-      }
-    }
-  }, []);
+      // Guarantee single track playback: pause, reset, and reload source cleanly without crossOrigin
+      audio.pause();
+      audio.removeAttribute('crossorigin');
+      audio.loop = effectiveLoop;
+      audio.muted = isMutedRef.current;
+      audio.currentTime = 0;
+      setCurrentTime(startOffset);
+      setDuration(30);
+      setAudioError(null);
+      setAutoplayBlocked(false);
 
-  const togglePlayPause = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
+      audio.src = url;
+      audio.load();
+      setCurrentUrl(url);
 
-    const targetUrl = lastUrlRef.current;
-    if ((!audio.src || audio.src === SILENT_UNLOCK_WAV) && targetUrl) {
-      playTrack(targetUrl, true, loopRef.current);
-      return;
-    }
-    if (!audio.src) return;
-
-      if (audio.paused) {
-        const sessionId = ++playSessionIdRef.current;
-        audio.loop = loopRef.current;
-        audio.muted = isMutedRef.current;
-        if (audio.ended) {
-          audio.currentTime = 0;
-        }
+      if (autoPlay) {
         const promise = audio.play();
         if (promise !== undefined) {
           promise
@@ -267,20 +361,69 @@ export function useSingleAudio(): SingleAudioController {
               if (playSessionIdRef.current !== sessionId) return;
               setIsPlaying(false);
               const name = err instanceof Error ? err.name : '';
-              if (name === 'NotAllowedError') {
-                setAutoplayBlocked(true);
-              } else if (targetUrl) {
-                playTrack(targetUrl, true, loopRef.current);
-              }
+              if (name === 'AbortError') return;
+              setAutoplayBlocked(true);
             });
         }
-      } else {
-        audio.pause();
-        setIsPlaying(false);
       }
     },
-    [playTrack]
+    []
   );
+
+  const togglePlayPause = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    // In Legend short-clip mode, do not allow resuming once the 12s clip finished during guessing
+    if (clipEndedRef.current && maxListenDurationRef.current !== null) {
+      return;
+    }
+
+    const targetUrl = lastUrlRef.current;
+    if ((!audio.src || audio.src === SILENT_UNLOCK_WAV) && targetUrl) {
+      playTrack(targetUrl, true, loopRef.current, {
+        startOffsetSec: pendingStartOffsetRef.current,
+        maxListenDurationSec: maxListenDurationRef.current,
+      });
+      return;
+    }
+    if (!audio.src) return;
+
+    if (audio.paused) {
+      const sessionId = ++playSessionIdRef.current;
+      audio.loop = loopRef.current;
+      audio.muted = isMutedRef.current;
+      if (audio.ended) {
+        audio.currentTime = appliedStartOffsetRef.current || 0;
+      }
+      const promise = audio.play();
+      if (promise !== undefined) {
+        promise
+          .then(() => {
+            if (playSessionIdRef.current !== sessionId) return;
+            setIsPlaying(true);
+            setAutoplayBlocked(false);
+            setAudioError(null);
+          })
+          .catch((err: unknown) => {
+            if (playSessionIdRef.current !== sessionId) return;
+            setIsPlaying(false);
+            const name = err instanceof Error ? err.name : '';
+            if (name === 'NotAllowedError') {
+              setAutoplayBlocked(true);
+            } else if (targetUrl) {
+              playTrack(targetUrl, true, loopRef.current, {
+                startOffsetSec: pendingStartOffsetRef.current,
+                maxListenDurationSec: maxListenDurationRef.current,
+              });
+            }
+          });
+      }
+    } else {
+      audio.pause();
+      setIsPlaying(false);
+    }
+  }, [playTrack]);
 
   const setVolume = useCallback((value: number) => {
     const clamped = Math.min(1, Math.max(0, value));
@@ -309,7 +452,18 @@ export function useSingleAudio(): SingleAudioController {
     const audio = audioRef.current;
     if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
     const clamped = Math.min(1, Math.max(0, ratio));
-    audio.currentTime = clamped * audio.duration;
+    let targetTime = clamped * audio.duration;
+
+    // While Legend 12s clip limit is active during guessing, clamp seeking to the allowed 12s window
+    const maxListen = maxListenDurationRef.current;
+    if (maxListen !== null) {
+      if (clipEndedRef.current) return;
+      const minTime = appliedStartOffsetRef.current;
+      const maxTime = Math.min(audio.duration, minTime + maxListen);
+      targetTime = Math.min(maxTime, Math.max(minTime, targetTime));
+    }
+
+    audio.currentTime = targetTime;
     setCurrentTime(audio.currentTime);
   }, []);
 
@@ -323,9 +477,12 @@ export function useSingleAudio(): SingleAudioController {
     isMuted,
     autoplayBlocked,
     audioError,
+    clipMaxDuration,
+    clipEnded,
     unlockAudio,
     playTrack,
     setLoop,
+    clearClipLimit,
     togglePlayPause,
     stopAudio,
     setVolume,

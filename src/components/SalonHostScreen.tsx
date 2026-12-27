@@ -9,6 +9,7 @@ import {
   Copy,
   Disc3,
   Flag,
+  Flame,
   Home,
   Loader2,
   Pause,
@@ -25,6 +26,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 import vinylFallbackImg from '../assets/images/vinyl_sleeve_fallback_1798327203727.jpg';
+import {
+  AudioPlaybackProfile,
+  getDifficultyMeta,
+  pickAudioPlaybackProfile,
+} from '../game/difficulty';
 import {
   LoadedSessionPool,
   LoadProgress,
@@ -61,6 +67,7 @@ import {
 } from '../game/salonState';
 import { calculateRank } from '../game/scoring';
 import { playComboChime, playHitChime } from '../game/soundFx';
+import { DifficultyBadge } from './DifficultyBadge';
 import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 import { GameConfig, NormalizedTrack, QcmRoundQuestions } from '../game/types';
 import { SalonPeerConnection, useSalonHostPeer } from '../hooks/useSalonPeer';
@@ -143,6 +150,7 @@ export function SalonHostScreen({
   const {
     playTrack,
     setLoop,
+    clearClipLimit,
     stopAudio,
     unlockAudio,
     togglePlayPause,
@@ -152,11 +160,18 @@ export function SalonHostScreen({
     () => ({
       filterLabel: getFilterLabel(config),
       answerMode: config.answerMode,
+      difficulty: config.difficulty,
       trackCount: config.trackCount,
       timerSeconds: config.timerSeconds,
     }),
     [config]
   );
+
+  const currentPlaybackProfileRef = useRef<AudioPlaybackProfile>({
+    startOffsetSec: 0,
+    maxListenDurationSec: null,
+    shouldLoopWhileGuessing: true,
+  });
 
   // Authoritative refs to avoid stale closures in WebRTC listeners & timer
   const phaseRef = useRef<SalonPhase>(phase);
@@ -217,6 +232,7 @@ export function SalonHostScreen({
         track,
         totalTime: configRef.current.timerSeconds,
         skipped,
+        difficulty: configRef.current.difficulty,
       });
 
       playersRef.current = updatedPlayers;
@@ -338,6 +354,7 @@ export function SalonHostScreen({
               timerSeconds: configRef.current.timerSeconds,
               timeLeft: timeLeftRef.current,
               answerMode: configRef.current.answerMode,
+              difficulty: configRef.current.difficulty,
               featCount: track.featuredArtists.length,
               qcmQuestions: qcmQuestionsRef.current,
               playerState: existingState,
@@ -386,6 +403,7 @@ export function SalonHostScreen({
               calculateRank(result.player.totalScore, result.player.roundOutcomes)
                 .title,
             isJamalUnlocked: Boolean(entry?.isJamalUnlocked),
+            difficulty: configRef.current.difficulty,
             totalTracks: sessionPoolRef.current.selectedTracks.length,
           });
         }
@@ -433,6 +451,7 @@ export function SalonHostScreen({
           currentState,
           timeLeft: timeLeftRef.current,
           totalTime: configRef.current.timerSeconds,
+          difficulty: configRef.current.difficulty,
         });
 
         const nextRoundStates = {
@@ -493,6 +512,7 @@ export function SalonHostScreen({
           currentState,
           timeLeft: timeLeftRef.current,
           totalTime: configRef.current.timerSeconds,
+          difficulty: configRef.current.difficulty,
         });
 
         const nextRoundStates = {
@@ -551,6 +571,7 @@ export function SalonHostScreen({
           track,
           currentState,
           totalTime: configRef.current.timerSeconds,
+          difficulty: configRef.current.difficulty,
         });
 
         const nextRoundStates = res.changed
@@ -664,7 +685,13 @@ export function SalonHostScreen({
 
       const qcm =
         configRef.current.answerMode === 'qcm'
-          ? buildQcmQuestions(track, pool.artistTracksMap, pool.allPoolTracks)
+          ? buildQcmQuestions(
+              track,
+              pool.artistTracksMap,
+              pool.allPoolTracks,
+              Math.random,
+              configRef.current.difficulty
+            )
           : null;
 
       roundIndexRef.current = index;
@@ -679,9 +706,13 @@ export function SalonHostScreen({
       setPhase('guessing');
 
       // Strictly Host-only single audio playback using the exact same previewUrl pipeline as Solo
-      // Loop preview cleanly during guessing so 40s rounds continue playing seamlessly past 0:30
+      const profile = pickAudioPlaybackProfile(configRef.current.difficulty);
+      currentPlaybackProfileRef.current = profile;
       if (track.previewUrl) {
-        playTrack(track.previewUrl, true, true);
+        playTrack(track.previewUrl, true, profile.shouldLoopWhileGuessing, {
+          startOffsetSec: profile.startOffsetSec,
+          maxListenDurationSec: profile.maxListenDurationSec,
+        });
       }
 
       const { readyCount, connectedCount } = getSalonReadyCounts(
@@ -698,6 +729,7 @@ export function SalonHostScreen({
           timerSeconds: configRef.current.timerSeconds,
           timeLeft: configRef.current.timerSeconds,
           answerMode: configRef.current.answerMode,
+          difficulty: configRef.current.difficulty,
           featCount: track.featuredArtists.length,
           qcmQuestions: qcm,
           playerState: initialStates[p.playerId],
@@ -814,6 +846,7 @@ export function SalonHostScreen({
         yourTotalScore: entry.totalScore,
         yourRankTitle: entry.rankTitle ?? 'Auditeur',
         isJamalUnlocked: Boolean(entry.isJamalUnlocked),
+        difficulty: configRef.current.difficulty,
         totalTracks: pool.selectedTracks.length,
       });
     }
@@ -852,23 +885,45 @@ export function SalonHostScreen({
 
   const handleHostPlayPause = useCallback(() => {
     if (!currentTrack?.previewUrl) return;
+    const isGuessing = phaseRef.current === 'guessing';
+    if (isGuessing && audio.clipEnded && audio.clipMaxDuration !== null) {
+      return;
+    }
     if (audio.autoplayBlocked || !audio.currentUrl) {
-      playTrack(currentTrack.previewUrl, true, phaseRef.current === 'guessing');
+      const profile = currentPlaybackProfileRef.current;
+      playTrack(
+        currentTrack.previewUrl,
+        true,
+        isGuessing ? profile.shouldLoopWhileGuessing : false,
+        isGuessing
+          ? {
+              startOffsetSec: profile.startOffsetSec,
+              maxListenDurationSec: profile.maxListenDurationSec,
+            }
+          : undefined
+      );
       return;
     }
     togglePlayPause();
   }, [
     audio.autoplayBlocked,
+    audio.clipEnded,
+    audio.clipMaxDuration,
     audio.currentUrl,
     currentTrack?.previewUrl,
     playTrack,
     togglePlayPause,
   ]);
 
-  // Keep audio looping active only while players are guessing (e.g. 40s rounds looping 30s iTunes preview)
+  // Keep audio looping active only while players are guessing (and clear Legend 12s clip cap on reveal)
   useEffect(() => {
-    setLoop(phase === 'guessing');
-  }, [phase, setLoop]);
+    if (phase === 'revealed') {
+      clearClipLimit();
+      setLoop(false);
+    } else if (phase === 'guessing') {
+      setLoop(currentPlaybackProfileRef.current.shouldLoopWhileGuessing);
+    }
+  }, [phase, setLoop, clearClipLimit]);
 
   // Authoritative Host countdown timer (decoupled from audio/player state!)
   useEffect(() => {
@@ -1028,10 +1083,13 @@ export function SalonHostScreen({
               </h1>
             </div>
 
-            <div className="text-xs text-zinc-400">
-              {configSummary.filterLabel} ·{' '}
-              {configSummary.answerMode === 'free' ? 'Saisie libre' : 'QCM'} ·{' '}
-              {configSummary.trackCount} pistes · {configSummary.timerSeconds}s
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+              <DifficultyBadge difficulty={config.difficulty} showMultiplier />
+              <span>
+                {configSummary.filterLabel} ·{' '}
+                {configSummary.answerMode === 'free' ? 'Saisie libre' : 'QCM'} ·{' '}
+                {configSummary.trackCount} pistes · {configSummary.timerSeconds}s
+              </span>
             </div>
           </header>
 
@@ -1279,8 +1337,11 @@ export function SalonHostScreen({
             <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/35">
               <Trophy className="h-7 w-7" aria-hidden="true" />
             </div>
-            <div className="font-mono text-xs font-semibold tracking-wider text-amber-300 uppercase">
-              Salon {peer.roomCode} · {totalTracks} pistes
+            <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs font-semibold tracking-wider text-amber-300 uppercase">
+              <span>
+                Salon {peer.roomCode} · {totalTracks} pistes
+              </span>
+              <DifficultyBadge difficulty={config.difficulty} showMultiplier />
             </div>
             <h1 className="mt-1 text-3xl font-bold tracking-tight text-white sm:text-4xl">
               Podium final
@@ -1420,6 +1481,8 @@ export function SalonHostScreen({
   const totalRounds = sessionPool?.selectedTracks.length ?? config.trackCount;
   const isRevealed = phase === 'revealed';
   const hasFeats = (currentTrack?.featuredArtists.length ?? 0) > 0;
+  const diffMeta = getDifficultyMeta(config.difficulty);
+  const hideFeatBanner = diffMeta.hideFeatBanner && !isRevealed;
   const audioRatio =
     audio.duration > 0 ? Math.min(1, audio.currentTime / audio.duration) : 0;
   const timerRatio = Math.max(
@@ -1432,10 +1495,11 @@ export function SalonHostScreen({
       <div className="mx-auto flex w-full max-w-6xl flex-col px-5 py-6 sm:px-8 sm:py-8">
         {/* Top TV Status Bar */}
         <header className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-mono text-sm font-bold text-white">
               Manche {roundIndex + 1} / {totalRounds}
             </span>
+            <DifficultyBadge difficulty={config.difficulty} showMultiplier />
             <span className="text-zinc-600" aria-hidden="true">
               ·
             </span>
@@ -1445,8 +1509,11 @@ export function SalonHostScreen({
           </div>
 
           <div className="flex items-center gap-3">
-            {hasFeats && (
-              <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1 text-xs font-bold tracking-wider text-amber-300">
+            {hasFeats && !hideFeatBanner && (
+              <div
+                data-testid="feat-detected-banner"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 py-1 text-xs font-bold tracking-wider text-amber-300"
+              >
                 <Users className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>FEAT DÉTECTÉ</span>
               </div>
@@ -1577,16 +1644,41 @@ export function SalonHostScreen({
               data-looping={audio.isLooping ? 'true' : 'false'}
               className="rounded-xl border border-white/[0.08] bg-[#0D0F13] p-3.5"
             >
+              {!isRevealed && audio.clipMaxDuration !== null && (
+                <div
+                  data-testid="legend-short-clip-badge"
+                  className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-gradient-to-r from-amber-500/15 to-rose-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>Extrait court {audio.clipMaxDuration}s — Mode Légende</span>
+                  </span>
+                  {audio.clipEnded && (
+                    <span className="font-mono text-[11px] text-rose-300">
+                      Terminé
+                    </span>
+                  )}
+                </div>
+              )}
+
               {audio.autoplayBlocked && (
                 <button
                   type="button"
                   data-testid="host-activate-audio"
                   onClick={() => {
                     if (currentTrack?.previewUrl) {
+                      const isGuessing = phaseRef.current === 'guessing';
+                      const profile = currentPlaybackProfileRef.current;
                       playTrack(
                         currentTrack.previewUrl,
                         true,
-                        phaseRef.current === 'guessing'
+                        isGuessing ? profile.shouldLoopWhileGuessing : false,
+                        isGuessing
+                          ? {
+                              startOffsetSec: profile.startOffsetSec,
+                              maxListenDurationSec: profile.maxListenDurationSec,
+                            }
+                          : undefined
                       );
                     } else {
                       handleHostPlayPause();
@@ -1605,13 +1697,22 @@ export function SalonHostScreen({
                   {currentTrack?.previewUrl && (
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const isGuessing = phaseRef.current === 'guessing';
+                        const profile = currentPlaybackProfileRef.current;
                         playTrack(
                           currentTrack.previewUrl,
                           true,
-                          phaseRef.current === 'guessing'
-                        )
-                      }
+                          isGuessing ? profile.shouldLoopWhileGuessing : false,
+                          isGuessing
+                            ? {
+                                startOffsetSec: profile.startOffsetSec,
+                                maxListenDurationSec:
+                                  profile.maxListenDurationSec,
+                              }
+                            : undefined
+                        );
+                      }}
                       className="shrink-0 cursor-pointer font-semibold text-amber-300 hover:text-amber-200"
                     >
                       Réessayer
@@ -1624,11 +1725,16 @@ export function SalonHostScreen({
                 <button
                   type="button"
                   data-testid="host-play-pause"
+                  disabled={
+                    !isRevealed &&
+                    audio.clipEnded &&
+                    audio.clipMaxDuration !== null
+                  }
                   onClick={handleHostPlayPause}
                   aria-label={
                     audio.isPlaying ? 'Mettre en pause' : 'Lire l’extrait'
                   }
-                  className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400"
+                  className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
                 >
                   {audio.isPlaying ? (
                     <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -1642,10 +1748,14 @@ export function SalonHostScreen({
                     type="range"
                     min={0}
                     max={1000}
+                    disabled={!isRevealed && audio.clipMaxDuration !== null}
                     value={Math.round(audioRatio * 1000)}
-                    onChange={(e) => audio.seekTo(Number(e.target.value) / 1000)}
+                    onChange={(e) => {
+                      if (!isRevealed && audio.clipMaxDuration !== null) return;
+                      audio.seekTo(Number(e.target.value) / 1000);
+                    }}
                     aria-label="Position de l'extrait"
-                    className="h-1.5 w-full cursor-pointer accent-emerald-500"
+                    className="h-1.5 w-full cursor-pointer accent-emerald-500 disabled:cursor-default"
                   />
                   <div className="flex justify-between font-mono text-[11px] text-zinc-500 tabular-nums">
                     <span data-testid="host-audio-time">
@@ -1780,26 +1890,28 @@ export function SalonHostScreen({
                               <span>Artiste</span>
                             </span>
 
-                            {hasFeats && (
-                              <span
-                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 ${
-                                  (act?.foundFeatsCount ?? 0) >=
-                                  (act?.totalFeatsCount ?? 1)
-                                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                                    : (act?.foundFeatsCount ?? 0) > 0
-                                      ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
-                                      : 'border-white/[0.07] bg-white/[0.02] text-zinc-500'
-                                }`}
-                              >
-                                {(act?.foundFeatsCount ?? 0) > 0 && (
-                                  <Check className="h-3 w-3" aria-hidden="true" />
-                                )}
-                                <span>
-                                  Feat ({act?.foundFeatsCount ?? 0}/
-                                  {act?.totalFeatsCount ?? 1})
+                            {hasFeats &&
+                              (!hideFeatBanner ||
+                                (act?.foundFeatsCount ?? 0) > 0) && (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 ${
+                                    (act?.foundFeatsCount ?? 0) >=
+                                    (act?.totalFeatsCount ?? 1)
+                                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                      : (act?.foundFeatsCount ?? 0) > 0
+                                        ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
+                                        : 'border-white/[0.07] bg-white/[0.02] text-zinc-500'
+                                  }`}
+                                >
+                                  {(act?.foundFeatsCount ?? 0) > 0 && (
+                                    <Check className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                  <span>
+                                    Feat ({act?.foundFeatsCount ?? 0}/
+                                    {act?.totalFeatsCount ?? 1})
+                                  </span>
                                 </span>
-                              </span>
-                            )}
+                              )}
 
                             <span
                               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 ${

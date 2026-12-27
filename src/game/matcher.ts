@@ -1,5 +1,5 @@
 import { normalizeCompact, normalizeText } from './itunesParser';
-import { NormalizedTrack } from './types';
+import { DifficultyLevel, NormalizedTrack } from './types';
 
 /**
  * Known aliases mapping (normalized compact key -> canonical compact target).
@@ -53,7 +53,22 @@ export function levenshteinDistance(a: string, b: string): number {
   return prev[n];
 }
 
-function maxAllowedDistance(targetCompactLength: number): number {
+function maxAllowedDistance(
+  targetCompactLength: number,
+  difficulty: DifficultyLevel = 'normal'
+): number {
+  if (difficulty === 'legend') {
+    // Strict tolerance in Legend mode: max 1 typo (aliases remain supported)
+    return targetCompactLength <= 3 ? 0 : 1;
+  }
+  if (difficulty === 'easy') {
+    // Wide tolerance in Easy mode
+    if (targetCompactLength <= 2) return 0;
+    if (targetCompactLength <= 5) return 1;
+    if (targetCompactLength <= 9) return 2;
+    return 3;
+  }
+  // Standard tolerance (Normal / Hard)
   if (targetCompactLength <= 3) return 0;
   if (targetCompactLength <= 7) return 1;
   return 2;
@@ -81,12 +96,13 @@ function getCanonicalAliasVariants(target: string): string[] {
 
 /**
  * Checks if a user's guess matches a specific target string (artist name or track title),
- * supporting case/accent/hyphen insensitivity, aliases, and Levenshtein typo tolerance.
+ * supporting case/accent/hyphen insensitivity, aliases, and difficulty-scaled Levenshtein tolerance.
  */
 export function isFuzzyMatch(
   guess: string,
   target: string,
-  isArtist = false
+  isArtist = false,
+  difficulty: DifficultyLevel = 'normal'
 ): boolean {
   const guessCompact = normalizeCompact(guess);
   const targetCompact = normalizeCompact(target);
@@ -100,7 +116,7 @@ export function isFuzzyMatch(
 
     if (guessCompact === candCompact) return true;
 
-    const maxDist = maxAllowedDistance(candCompact.length);
+    const maxDist = maxAllowedDistance(candCompact.length, difficulty);
     if (maxDist > 0 && Math.abs(guessCompact.length - candCompact.length) <= maxDist) {
       if (levenshteinDistance(guessCompact, candCompact) <= maxDist) {
         return true;
@@ -117,7 +133,7 @@ export function isFuzzyMatch(
     const scGuess = normalizeCompact(strippedGuess);
     if (scTarget.length >= 5 && scGuess.length >= 5) {
       if (scGuess === scTarget) return true;
-      const dist = maxAllowedDistance(scTarget.length);
+      const dist = maxAllowedDistance(scTarget.length, difficulty);
       if (Math.abs(scGuess.length - scTarget.length) <= dist) {
         if (levenshteinDistance(scGuess, scTarget) <= dist) return true;
       }
@@ -146,7 +162,8 @@ export function evaluateFreeGuess(
     mainArtist: boolean;
     featuredArtists: string[];
     title: boolean;
-  }
+  },
+  difficulty: DifficultyLevel = 'normal'
 ): GuessEvaluationResult {
   const trimmed = rawGuess.trim();
   if (!trimmed) {
@@ -173,7 +190,7 @@ export function evaluateFreeGuess(
   const foundFeatSet = new Set(currentFound.featuredArtists.map(normalizeCompact));
 
   for (const segment of segments) {
-    if (isFuzzyMatch(segment, track.mainArtist, true)) {
+    if (isFuzzyMatch(segment, track.mainArtist, true, difficulty)) {
       if (!currentFound.mainArtist) {
         matchedMainArtist = true;
       } else {
@@ -182,7 +199,7 @@ export function evaluateFreeGuess(
     }
 
     for (const feat of track.featuredArtists) {
-      if (isFuzzyMatch(segment, feat, true)) {
+      if (isFuzzyMatch(segment, feat, true, difficulty)) {
         const key = normalizeCompact(feat);
         if (!foundFeatSet.has(key) && !matchedFeaturedArtists.includes(feat)) {
           matchedFeaturedArtists.push(feat);
@@ -192,7 +209,7 @@ export function evaluateFreeGuess(
       }
     }
 
-    if (isFuzzyMatch(segment, track.cleanTitle, false)) {
+    if (isFuzzyMatch(segment, track.cleanTitle, false, difficulty)) {
       if (!currentFound.title) {
         matchedTitle = true;
       } else {

@@ -10,6 +10,7 @@ import {
   SalonPlayerRoundState,
 } from './salonProtocol';
 import {
+  DifficultyLevel,
   GameConfig,
   NormalizedTrack,
   QcmRoundQuestions,
@@ -130,13 +131,21 @@ export function applySalonFreeGuess(params: {
   currentState: SalonPlayerRoundState;
   timeLeft: number;
   totalTime: number;
+  difficulty?: DifficultyLevel;
 }): {
   nextState: SalonPlayerRoundState;
   matchedAny: boolean;
   alreadyFound: boolean;
   matchedLabels: string[];
 } {
-  const { guessText, track, currentState, timeLeft, totalTime } = params;
+  const {
+    guessText,
+    track,
+    currentState,
+    timeLeft,
+    totalTime,
+    difficulty = 'normal',
+  } = params;
 
   if (currentState.isComplete || currentState.gaveUp) {
     return {
@@ -147,11 +156,16 @@ export function applySalonFreeGuess(params: {
     };
   }
 
-  const evalRes = evaluateFreeGuess(guessText, track, {
-    mainArtist: currentState.foundMainArtist,
-    featuredArtists: currentState.foundFeaturedArtists,
-    title: currentState.foundTitle,
-  });
+  const evalRes = evaluateFreeGuess(
+    guessText,
+    track,
+    {
+      mainArtist: currentState.foundMainArtist,
+      featuredArtists: currentState.foundFeaturedArtists,
+      title: currentState.foundTitle,
+    },
+    difficulty
+  );
 
   if (!evalRes.matchedAny) {
     return {
@@ -186,6 +200,7 @@ export function applySalonFreeGuess(params: {
     foundTitle,
     timeRemaining: finishedTimeRemaining,
     totalTime,
+    difficulty,
   });
 
   const matchedLabels: string[] = [];
@@ -226,13 +241,22 @@ export function applySalonQcmAnswer(params: {
   currentState: SalonPlayerRoundState;
   timeLeft: number;
   totalTime: number;
+  difficulty?: DifficultyLevel;
 }): {
   nextState: SalonPlayerRoundState;
   isCorrect: boolean;
   correctAnswer: string;
 } {
-  const { step, choice, track, qcmQuestions, currentState, timeLeft, totalTime } =
-    params;
+  const {
+    step,
+    choice,
+    track,
+    qcmQuestions,
+    currentState,
+    timeLeft,
+    totalTime,
+    difficulty = 'normal',
+  } = params;
 
   const hasFeats = track.featuredArtists.length > 0;
 
@@ -284,6 +308,7 @@ export function applySalonQcmAnswer(params: {
     foundTitle,
     timeRemaining: isLastStep ? finishedTimeRemaining : 0,
     totalTime,
+    difficulty,
   });
 
   return {
@@ -309,11 +334,12 @@ export function applySalonGiveUp(params: {
   track: NormalizedTrack;
   currentState: SalonPlayerRoundState;
   totalTime: number;
+  difficulty?: DifficultyLevel;
 }): {
   nextState: SalonPlayerRoundState;
   changed: boolean;
 } {
-  const { track, currentState, totalTime } = params;
+  const { track, currentState, totalTime, difficulty = 'normal' } = params;
 
   if (currentState.isComplete || currentState.qcmDone || currentState.gaveUp) {
     return { nextState: currentState, changed: false };
@@ -327,6 +353,7 @@ export function applySalonGiveUp(params: {
     foundTitle: currentState.foundTitle,
     timeRemaining: 0,
     totalTime,
+    difficulty,
   });
 
   return {
@@ -346,11 +373,19 @@ export function commitSalonRound(params: {
   track: NormalizedTrack;
   totalTime: number;
   skipped: boolean;
+  difficulty?: DifficultyLevel;
 }): {
   updatedPlayers: SalonPlayerRecord[];
   leaderboard: SalonLeaderboardEntry[];
 } {
-  const { players, roundStates, track, totalTime, skipped } = params;
+  const {
+    players,
+    roundStates,
+    track,
+    totalTime,
+    skipped,
+    difficulty = 'normal',
+  } = params;
 
   const updatedPlayers = players.map((p) => {
     const st = roundStates[p.playerId] ?? createInitialSalonRoundState();
@@ -363,6 +398,7 @@ export function commitSalonRound(params: {
       foundTitle: st.foundTitle,
       timeRemaining: effectiveTimeRemaining,
       totalTime,
+      difficulty,
     });
 
     const outcome: RoundOutcome = {

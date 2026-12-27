@@ -8,6 +8,8 @@ export type ArtistFilterMode =
 
 export type AnswerMode = 'free' | 'qcm';
 
+export type DifficultyLevel = 'easy' | 'normal' | 'hard' | 'legend';
+
 export type TrackCountOption = 5 | 10 | 15;
 export type TimerOption = 15 | 20 | 30 | 40;
 
@@ -51,6 +53,8 @@ export interface RawItunesItem {
   artworkUrl100?: string;
   artworkUrl60?: string;
   releaseDate?: string;
+  trackNumber?: number;
+  trackCount?: number;
 }
 
 export interface NormalizedTrack {
@@ -65,6 +69,10 @@ export interface NormalizedTrack {
   previewUrl: string;
   artworkUrl: string;
   releaseYear?: string;
+  trackNumber?: number;
+  popularityScore?: number;
+  popularityRank?: number;
+  popularityPercentile?: number;
 }
 
 export type PlayMode = 'solo' | 'duel' | 'salon';
@@ -77,6 +85,7 @@ export interface GameConfig {
   filterMode: ArtistFilterMode;
   selectedArtists: string[];
   answerMode: AnswerMode;
+  difficulty: DifficultyLevel;
   trackCount: TrackCountOption;
   timerSeconds: TimerOption;
 }
@@ -87,6 +96,7 @@ export interface RoundScoreBreakdown {
   titlePoints: number;
   comboBonus: number;
   speedBonus: number;
+  multiplier?: number;
   total: number;
   isFullCombo: boolean;
 }

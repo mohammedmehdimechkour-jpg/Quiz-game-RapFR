@@ -9,6 +9,7 @@ import { ResultsScreen } from './components/ResultsScreen';
 import { SalonHostScreen } from './components/SalonHostScreen';
 import { SalonPhoneScreen } from './components/SalonPhoneScreen';
 import { QUIZ_PARTS } from './game/artists';
+import { VALID_DIFFICULTIES } from './game/difficulty';
 import {
   LoadedSessionPool,
   LoadProgress,
@@ -17,11 +18,14 @@ import {
 import { normalizeRoomCode } from './game/salonProtocol';
 import {
   getPartStats,
+  loadSavedDifficulty,
   loadSavedTimerSeconds,
   recordPartResult,
+  saveDifficulty,
   saveTimerSeconds,
 } from './game/storage';
 import {
+  DifficultyLevel,
   DuelRoundOutcome,
   GameConfig,
   PartStats,
@@ -40,6 +44,7 @@ const DEFAULT_CONFIG: GameConfig = {
   filterMode: 'all',
   selectedArtists: ['Ninho', 'Jul', 'Werenoi', 'Gazo', 'Tiakola'],
   answerMode: 'free',
+  difficulty: 'normal',
   trackCount: 10,
   timerSeconds: 20,
 };
@@ -66,12 +71,17 @@ export default function App() {
   });
   const [config, setConfig] = useState<GameConfig>(() => ({
     ...DEFAULT_CONFIG,
+    difficulty: loadSavedDifficulty(DEFAULT_CONFIG.difficulty),
     timerSeconds: loadSavedTimerSeconds(DEFAULT_CONFIG.timerSeconds),
   }));
 
   useEffect(() => {
     saveTimerSeconds(config.timerSeconds);
   }, [config.timerSeconds]);
+
+  useEffect(() => {
+    saveDifficulty(config.difficulty);
+  }, [config.difficulty]);
   const [statsByPart, setStatsByPart] = useState<Record<string, PartStats>>(
     () => loadAllPartStats()
   );
@@ -155,10 +165,14 @@ export default function App() {
       return;
     }
     const autostart = params.get('autostart');
+    const rawDiff = params.get('difficulty') as DifficultyLevel | null;
+    const requestedDifficulty: DifficultyLevel =
+      rawDiff && VALID_DIFFICULTIES.includes(rawDiff) ? rawDiff : 'normal';
     if (autostart === '1') {
       const quickConfig: GameConfig = {
         ...DEFAULT_CONFIG,
         playMode: 'solo',
+        difficulty: requestedDifficulty,
         trackCount: 5,
       };
       setConfig(quickConfig);
@@ -168,6 +182,7 @@ export default function App() {
         ...DEFAULT_CONFIG,
         playMode: 'duel',
         answerMode: params.get('mode') === 'qcm' ? 'qcm' : 'free',
+        difficulty: requestedDifficulty,
         trackCount: 5,
       };
       setConfig(duelConfig);
@@ -177,6 +192,7 @@ export default function App() {
         ...DEFAULT_CONFIG,
         playMode: 'salon',
         answerMode: params.get('mode') === 'qcm' ? 'qcm' : 'free',
+        difficulty: requestedDifficulty,
         trackCount: 5,
       };
       setConfig(salonConfig);

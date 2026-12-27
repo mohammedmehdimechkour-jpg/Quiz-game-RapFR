@@ -1,25 +1,30 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   Clock,
   Flame,
+  Gauge,
   Keyboard,
   ListChecks,
   Music2,
   Play,
   Search,
+  Shield,
+  Sparkles,
   Swords,
   Tv,
   User,
   Users,
-  AlertCircle,
+  Zap,
 } from 'lucide-react';
 import {
   ARTISTS_CATALOG,
   CLASSICS_ARTIST_NAMES,
   NEW_WAVE_ARTIST_NAMES,
 } from '../game/artists';
+import { DIFFICULTY_OPTIONS, getDifficultyMeta } from '../game/difficulty';
 import { normalizeText } from '../game/itunesParser';
 import {
   AnswerMode,
@@ -551,6 +556,120 @@ export function ConfigScreen({
               </div>
             </div>
 
+            {/* 4-Level Difficulty Selector */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Gauge
+                    className="h-4 w-4 text-amber-400"
+                    aria-hidden="true"
+                  />
+                  <h2 className="text-base font-semibold text-white">
+                    Difficulté
+                  </h2>
+                </div>
+                {getDifficultyMeta(config.difficulty).multiplier > 1 && (
+                  <span className="font-mono text-xs font-semibold text-amber-300">
+                    Points {getDifficultyMeta(config.difficulty).multiplierLabel}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className="grid grid-cols-1 gap-2"
+                role="radiogroup"
+                aria-label="Difficulté"
+              >
+                {DIFFICULTY_OPTIONS.map((opt) => {
+                  const active = config.difficulty === opt.id;
+                  const activeCardStyle =
+                    opt.id === 'easy'
+                      ? 'border-emerald-500/70 bg-emerald-500/[0.10] text-white'
+                      : opt.id === 'normal'
+                        ? 'border-emerald-500/60 bg-white/[0.06] text-white'
+                        : opt.id === 'hard'
+                          ? 'border-orange-500/75 bg-orange-500/[0.11] text-white'
+                          : 'border-amber-400/80 bg-gradient-to-r from-amber-500/[0.15] via-orange-500/[0.12] to-rose-500/[0.14] text-white shadow-[0_0_20px_rgba(245,158,11,0.12)]';
+
+                  const badgeStyle =
+                    opt.id === 'easy'
+                      ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                      : opt.id === 'normal'
+                        ? 'border-white/15 bg-white/[0.06] text-zinc-200'
+                        : opt.id === 'hard'
+                          ? 'border-orange-500/50 bg-orange-500/15 text-orange-300'
+                          : 'border-amber-400/55 bg-gradient-to-r from-amber-500/25 to-rose-500/25 text-amber-200';
+
+                  const dotActiveStyle =
+                    opt.id === 'hard'
+                      ? 'border-orange-400 bg-orange-500 text-zinc-950'
+                      : opt.id === 'legend'
+                        ? 'border-amber-300 bg-amber-400 text-zinc-950'
+                        : 'border-emerald-400 bg-emerald-500 text-zinc-950';
+
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`difficulty-${opt.id}`}
+                      onClick={() =>
+                        onChangeConfig({ ...config, difficulty: opt.id })
+                      }
+                      className={`flex min-h-[58px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
+                        active
+                          ? activeCardStyle
+                          : 'border-white/[0.08] bg-[#14161B] text-zinc-300 hover:border-white/20 hover:bg-[#191C22]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-bold leading-none ${badgeStyle}`}
+                          >
+                            {opt.id === 'easy' && (
+                              <Sparkles className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {opt.id === 'normal' && (
+                              <Shield className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {opt.id === 'hard' && (
+                              <Zap className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {opt.id === 'legend' && (
+                              <Flame className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>{opt.label}</span>
+                          </span>
+                          {opt.multiplier > 1 && (
+                            <span className="font-mono text-[11px] font-bold text-amber-300">
+                              {opt.multiplierLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs leading-snug text-zinc-400">
+                          {opt.subtitle}
+                        </p>
+                      </div>
+
+                      <div
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                          active
+                            ? dotActiveStyle
+                            : 'border-zinc-600 bg-transparent'
+                        }`}
+                      >
+                        {active && (
+                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Track Count */}
             <div className="space-y-3">
               <div className="flex items-center gap-2">
@@ -652,6 +771,13 @@ export function ConfigScreen({
               <p className="mt-2.5 text-center text-xs text-zinc-500">
                 +100 pts artiste · +75 pts / feat · +100 pts titre · +50 pts
                 combo
+                {getDifficultyMeta(config.difficulty).multiplier > 1 && (
+                  <span className="font-semibold text-amber-300">
+                    {' '}
+                    · Multiplicateur{' '}
+                    {getDifficultyMeta(config.difficulty).multiplierLabel}
+                  </span>
+                )}
               </p>
             </div>
           </section>

@@ -14,6 +14,7 @@ import { sanitizePlayerName, summarizeDuelMatch } from '../game/duel';
 import { shouldUnlockJamalForDuelPlayer } from '../game/easterEgg';
 import { DuelRoundOutcome, GameConfig } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
+import { DifficultyBadge } from './DifficultyBadge';
 import { Equalizer } from './Equalizer';
 import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 
@@ -92,9 +93,10 @@ export function DuelResultsScreen({
         >
           <div className="mb-6 flex flex-col items-start justify-between gap-4 border-b border-white/[0.08] pb-6 sm:flex-row sm:items-center">
             <div className="space-y-2">
-              <div className="flex items-center gap-2 text-xs font-medium text-amber-300">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-amber-300">
                 <Swords className="h-4 w-4" aria-hidden="true" />
                 <span>Duel local — Partie 1 : Rap FR</span>
+                <DifficultyBadge difficulty={config.difficulty} showMultiplier />
               </div>
               <h1
                 data-testid="duel-winner-title"

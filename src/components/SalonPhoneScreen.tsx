@@ -31,8 +31,15 @@ import {
   SalonPlayerRoundState,
   SalonRevealedTrack,
 } from '../game/salonProtocol';
-import { AnswerMode, QcmRoundQuestions, QcmStep, RankTitle } from '../game/types';
+import {
+  AnswerMode,
+  DifficultyLevel,
+  QcmRoundQuestions,
+  QcmStep,
+  RankTitle,
+} from '../game/types';
 import { useSalonClientPeer } from '../hooks/useSalonPeer';
+import { DifficultyBadge } from './DifficultyBadge';
 import { JamalBadge, JamalEasterEggBanner } from './JamalEasterEggBanner';
 import { SalonAvatar } from './SalonAvatar';
 
@@ -47,6 +54,7 @@ interface ActivePhoneRound {
   timerSeconds: number;
   timeLeft: number;
   answerMode: AnswerMode;
+  difficulty: DifficultyLevel;
   featCount: number;
   qcmQuestions: QcmRoundQuestions | null;
   playerState: SalonPlayerRoundState;
@@ -71,6 +79,7 @@ interface PhoneGameOverData {
   yourTotalScore: number;
   yourRankTitle: RankTitle;
   isJamalUnlocked?: boolean;
+  difficulty: DifficultyLevel;
   totalTracks: number;
 }
 
@@ -164,6 +173,7 @@ export function SalonPhoneScreen({
           timerSeconds: msg.timerSeconds,
           timeLeft: msg.timeLeft,
           answerMode: msg.answerMode,
+          difficulty: msg.difficulty,
           featCount: msg.featCount,
           qcmQuestions: msg.qcmQuestions,
           playerState: msg.playerState,
@@ -286,6 +296,7 @@ export function SalonPhoneScreen({
           yourTotalScore: msg.yourTotalScore,
           yourRankTitle: msg.yourRankTitle,
           isJamalUnlocked: Boolean(msg.isJamalUnlocked),
+          difficulty: msg.difficulty,
           totalTracks: msg.totalTracks,
         });
         break;
@@ -702,10 +713,16 @@ export function SalonPhoneScreen({
             </div>
 
             {configSummary && (
-              <div className="rounded-xl border border-white/[0.06] bg-[#0D0F13] px-4 py-3 text-xs text-zinc-300">
-                {configSummary.filterLabel} ·{' '}
-                {configSummary.answerMode === 'free' ? 'Saisie libre' : 'QCM'} ·{' '}
-                {configSummary.trackCount} pistes · {configSummary.timerSeconds}s
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-white/[0.06] bg-[#0D0F13] px-4 py-3 text-xs text-zinc-300">
+                <DifficultyBadge
+                  difficulty={configSummary.difficulty}
+                  showMultiplier
+                />
+                <span>
+                  {configSummary.filterLabel} ·{' '}
+                  {configSummary.answerMode === 'free' ? 'Saisie libre' : 'QCM'} ·{' '}
+                  {configSummary.trackCount} pistes · {configSummary.timerSeconds}s
+                </span>
               </div>
             )}
 
@@ -759,10 +776,14 @@ export function SalonPhoneScreen({
             {/* Round Number & Synced Timer */}
             <div className="rounded-2xl border border-white/10 bg-[#14161B] p-4">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-zinc-300">
                     Manche {activeRound.roundIndex + 1} / {activeRound.totalRounds}
                   </span>
+                  <DifficultyBadge
+                    difficulty={activeRound.difficulty}
+                    showMultiplier
+                  />
                   {activeRound.timeLeft <= 5 && (
                     <span className="text-[11px] font-semibold text-rose-400">
                       · Temps presque écoulé
@@ -803,9 +824,12 @@ export function SalonPhoneScreen({
               </div>
             </div>
 
-            {/* Feat Banner */}
-            {activeRound.featCount > 0 && (
-              <div className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+            {/* Feat Banner (hidden in Legend mode) */}
+            {activeRound.featCount > 0 && activeRound.difficulty !== 'legend' && (
+              <div
+                data-testid="feat-detected-banner"
+                className="flex items-center justify-between rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs"
+              >
                 <span className="inline-flex items-center gap-1.5 font-bold tracking-wider text-amber-300">
                   <Users className="h-3.5 w-3.5" aria-hidden="true" />
                   FEAT DÉTECTÉ
@@ -839,28 +863,30 @@ export function SalonPhoneScreen({
                     </span>
                   </div>
 
-                  {activeRound.featCount > 0 && (
-                    <div
-                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm ${
-                        activeRound.playerState.foundFeaturedArtists.length >=
-                        activeRound.featCount
-                          ? 'border-emerald-500/55 bg-emerald-500/15 text-emerald-100'
-                          : activeRound.playerState.foundFeaturedArtists.length > 0
-                            ? 'border-amber-400/45 bg-amber-500/10 text-amber-100'
-                            : 'border-amber-400/20 bg-[#0D0F13] text-zinc-400'
-                      }`}
-                    >
-                      <span className="truncate font-medium">
-                        {activeRound.playerState.foundFeaturedArtists.length > 0
-                          ? activeRound.playerState.foundFeaturedArtists.join(', ')
-                          : `Featuring (${activeRound.featCount})`}
-                      </span>
-                      <span className="shrink-0 font-mono text-xs font-semibold">
-                        {activeRound.playerState.foundFeaturedArtists.length}/
-                        {activeRound.featCount}
-                      </span>
-                    </div>
-                  )}
+                  {activeRound.featCount > 0 &&
+                    (activeRound.difficulty !== 'legend' ||
+                      activeRound.playerState.foundFeaturedArtists.length > 0) && (
+                      <div
+                        className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm ${
+                          activeRound.playerState.foundFeaturedArtists.length >=
+                          activeRound.featCount
+                            ? 'border-emerald-500/55 bg-emerald-500/15 text-emerald-100'
+                            : activeRound.playerState.foundFeaturedArtists.length > 0
+                              ? 'border-amber-400/45 bg-amber-500/10 text-amber-100'
+                              : 'border-amber-400/20 bg-[#0D0F13] text-zinc-400'
+                        }`}
+                      >
+                        <span className="truncate font-medium">
+                          {activeRound.playerState.foundFeaturedArtists.length > 0
+                            ? activeRound.playerState.foundFeaturedArtists.join(', ')
+                            : `Featuring (${activeRound.featCount})`}
+                        </span>
+                        <span className="shrink-0 font-mono text-xs font-semibold">
+                          {activeRound.playerState.foundFeaturedArtists.length}/
+                          {activeRound.featCount}
+                        </span>
+                      </div>
+                    )}
 
                   <div
                     className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm ${
@@ -941,7 +967,9 @@ export function SalonPhoneScreen({
                         htmlFor="phone-free-input"
                         className="text-xs font-medium text-zinc-300"
                       >
-                        Tape l’artiste, le feat ou le titre
+                        {activeRound.difficulty === 'legend'
+                          ? 'Tape l’artiste, le feat ou le titre (1 faute max, alias acceptés)'
+                          : 'Tape l’artiste, le feat ou le titre'}
                       </label>
                       <input
                         ref={inputRef}
@@ -1206,9 +1234,13 @@ export function SalonPhoneScreen({
               </div>
             )}
 
-            <div className="space-y-1">
-              <div className="text-xs font-semibold text-amber-300">
-                Classement final
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-amber-300">
+                <span>Classement final</span>
+                <DifficultyBadge
+                  difficulty={gameOverData.difficulty}
+                  showMultiplier
+                />
               </div>
               <h1 className="text-3xl font-bold text-white">
                 {formatOrdinalFr(gameOverData.yourPosition)} place !

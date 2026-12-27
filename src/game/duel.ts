@@ -1,5 +1,6 @@
 import { calculateRank, calculateRoundScore } from './scoring';
 import {
+  DifficultyLevel,
   DuelPlayerRoundResult,
   DuelRoundOutcome,
   NormalizedTrack,
@@ -31,6 +32,7 @@ export function buildDuelRoundOutcome(params: {
   track: NormalizedTrack;
   totalTime: number;
   skipped: boolean;
+  difficulty?: DifficultyLevel;
   p1: {
     foundMainArtist: boolean;
     foundFeaturedArtists: string[];
@@ -44,7 +46,7 @@ export function buildDuelRoundOutcome(params: {
     timeRemaining: number;
   };
 }): DuelRoundOutcome {
-  const { track, totalTime, skipped, p1, p2 } = params;
+  const { track, totalTime, skipped, difficulty = 'normal', p1, p2 } = params;
 
   const p1Breakdown = calculateRoundScore({
     track,
@@ -53,6 +55,7 @@ export function buildDuelRoundOutcome(params: {
     foundTitle: p1.foundTitle,
     timeRemaining: p1.timeRemaining,
     totalTime,
+    difficulty,
   });
 
   const p2Breakdown = calculateRoundScore({
@@ -62,6 +65,7 @@ export function buildDuelRoundOutcome(params: {
     foundTitle: p2.foundTitle,
     timeRemaining: p2.timeRemaining,
     totalTime,
+    difficulty,
   });
 
   const p1Result: DuelPlayerRoundResult = {

@@ -1,3 +1,8 @@
+import {
+  computeTrackPopularityScore,
+  SearchRankLookup,
+  sortAndRankByPopularity,
+} from './difficulty';
 import { ArtistCatalogEntry, NormalizedTrack, RawItunesItem } from './types';
 
 const PROTECTED_GROUPS: Array<{ pattern: RegExp; token: string; canonical: string }> = [
@@ -153,23 +158,69 @@ function dedupeArtistNames(names: string[], excludeName: string): string[] {
 }
 
 /**
- * Parses and strictly filters raw iTunes results for a given catalog artist.
+ * Builds a popularity rank lookup (0 = highest relevance/popularity) from raw iTunes Search results.
+ * Used for Group A artists (fetched via lookup?id=...) to align track popularity with real iTunes Search order.
+ */
+export function buildSearchRankLookup(
+  searchItems: RawItunesItem[],
+  artistName?: string
+): SearchRankLookup {
+  const byTrackId = new Map<number, number>();
+  const byTitleKey = new Map<string, number>();
+  let rank = 0;
+
+  for (const item of searchItems) {
+    if (item.wrapperType !== 'track' || item.kind !== 'song') continue;
+    if (!item.trackId || !item.trackName || !item.artistName) continue;
+    if (artistName && !matchesGroupBArtist(item.artistName, artistName)) {
+      continue;
+    }
+
+    if (!byTrackId.has(item.trackId)) {
+      byTrackId.set(item.trackId, rank);
+    }
+    const titleKey = normalizeCompact(cleanTrackTitle(item.trackName));
+    if (titleKey && !byTitleKey.has(titleKey)) {
+      byTitleKey.set(titleKey, rank);
+    }
+    rank += 1;
+  }
+
+  return {
+    byTrackId,
+    byTitleKey,
+    totalResults: rank,
+  };
+}
+
+/**
+ * Parses and strictly filters raw iTunes results for a given catalog artist,
+ * computing a deterministic popularity score and ranking tracks BEFORE any shuffle.
  */
 export function parseItunesTracksForArtist(
   items: RawItunesItem[],
-  artistEntry: ArtistCatalogEntry
+  artistEntry: ArtistCatalogEntry,
+  searchRankLookup?: SearchRankLookup
 ): NormalizedTrack[] {
   const seenTitles = new Set<string>();
   const leadTracks: NormalizedTrack[] = [];
   const guestTracks: NormalizedTrack[] = [];
 
-  for (const item of items) {
-    if (item.wrapperType !== 'track' || item.kind !== 'song') continue;
+  const songItems = items.filter(
+    (item) => item.wrapperType === 'track' && item.kind === 'song'
+  );
+  const totalSongs = Math.max(songItems.length, 1);
+
+  for (let originalIndex = 0; originalIndex < songItems.length; originalIndex++) {
+    const item = songItems[originalIndex];
     if (!item.previewUrl || !/^https?:\/\//i.test(item.previewUrl)) continue;
     if (!item.trackName || !item.artistName || !item.trackId) continue;
 
     // Group B strict verification to eliminate homonyms
-    if (artistEntry.group === 'B' && !matchesGroupBArtist(item.artistName, artistEntry.name)) {
+    if (
+      artistEntry.group === 'B' &&
+      !matchesGroupBArtist(item.artistName, artistEntry.name)
+    ) {
       continue;
     }
 
@@ -210,6 +261,18 @@ export function parseItunesTracksForArtist(
 
     const releaseYear = item.releaseDate ? item.releaseDate.slice(0, 4) : undefined;
 
+    const searchRank =
+      searchRankLookup?.byTrackId.get(item.trackId) ??
+      searchRankLookup?.byTitleKey.get(titleKey);
+    const popularityScore = computeTrackPopularityScore({
+      item,
+      originalIndex,
+      totalItems: totalSongs,
+      isLeadArtist,
+      searchRank,
+      searchTotal: searchRankLookup?.totalResults,
+    });
+
     const track: NormalizedTrack = {
       trackId: item.trackId,
       sourceArtistName: artistEntry.name,
@@ -222,6 +285,8 @@ export function parseItunesTracksForArtist(
       previewUrl: item.previewUrl,
       artworkUrl: upgradeArtworkUrl(item.artworkUrl100 || item.artworkUrl60),
       releaseYear,
+      trackNumber: item.trackNumber,
+      popularityScore,
     };
 
     if (isLeadArtist) {
@@ -233,11 +298,12 @@ export function parseItunesTracksForArtist(
 
   // For Group B searches, prefer songs where the requested artist is the lead artist
   // so guest features on unrelated albums don't pollute single-artist pools or QCM titles.
-  if (artistEntry.group === 'B' && leadTracks.length >= 3) {
-    return leadTracks;
-  }
+  const selected =
+    artistEntry.group === 'B' && leadTracks.length >= 3
+      ? leadTracks
+      : [...leadTracks, ...guestTracks];
 
-  return [...leadTracks, ...guestTracks];
+  return sortAndRankByPopularity(selected);
 }
 
 const TRENDING_MIN_RELEASE_TIMESTAMP = Date.UTC(2024, 0, 1, 0, 0, 0);
@@ -319,7 +385,8 @@ export function parseTrendingRapFrTracksForArtist(
   items: RawItunesItem[],
   artistEntry: ArtistCatalogEntry,
   allowedArtistNames: readonly string[],
-  minYear = 2024
+  minYear = 2024,
+  searchRankLookup?: SearchRankLookup
 ): NormalizedTrack[] {
   const recentRawItems = items.filter(
     (item) =>
@@ -328,8 +395,17 @@ export function parseTrendingRapFrTracksForArtist(
       isReleasedSince(item.releaseDate, minYear)
   );
 
-  const parsed = parseItunesTracksForArtist(recentRawItems, artistEntry);
-  return filterStrictTrendingRapFrTracks(parsed, allowedArtistNames, minYear);
+  const parsed = parseItunesTracksForArtist(
+    recentRawItems,
+    artistEntry,
+    searchRankLookup
+  );
+  const strictlyFiltered = filterStrictTrendingRapFrTracks(
+    parsed,
+    allowedArtistNames,
+    minYear
+  );
+  return sortAndRankByPopularity(strictlyFiltered);
 }
 
 /**

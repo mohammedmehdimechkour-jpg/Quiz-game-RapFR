@@ -5,6 +5,7 @@ import {
   Check,
   Disc3,
   Eye,
+  Flame,
   LogOut,
   Pause,
   Play,
@@ -17,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { FALLBACK_VINYL_IMAGE } from '../game/artists';
+import { getDifficultyMeta, pickAudioPlaybackProfile } from '../game/difficulty';
 import { buildDuelRoundOutcome, sanitizePlayerName } from '../game/duel';
 import { evaluateFreeGuess } from '../game/matcher';
 import { buildQcmQuestions } from '../game/qcm';
@@ -29,6 +31,7 @@ import {
   QcmStep,
 } from '../game/types';
 import { SingleAudioController } from '../hooks/useSingleAudio';
+import { DifficultyBadge } from './DifficultyBadge';
 import { Equalizer } from './Equalizer';
 
 interface DuelGamePlayScreenProps {
@@ -134,6 +137,9 @@ export function DuelGamePlayScreen({
   const totalRounds = tracks.length;
   const hasFeats = currentTrack.featuredArtists.length > 0;
   const totalArtistsToFind = 1 + currentTrack.featuredArtists.length;
+  const diffMeta = getDifficultyMeta(config.difficulty);
+  const hideLetterHints = diffMeta.hideLetterHints && phase === 'guessing';
+  const hideFeatBanner = diffMeta.hideFeatBanner && phase === 'guessing';
 
   const p1InputRef = useRef<HTMLInputElement | null>(null);
   const p2InputRef = useRef<HTMLInputElement | null>(null);
@@ -165,8 +171,20 @@ export function DuelGamePlayScreen({
 
   const qcmQuestions = useMemo(() => {
     if (config.answerMode !== 'qcm') return null;
-    return buildQcmQuestions(currentTrack, artistTracksMap, allPoolTracks);
-  }, [config.answerMode, currentTrack, artistTracksMap, allPoolTracks]);
+    return buildQcmQuestions(
+      currentTrack,
+      artistTracksMap,
+      allPoolTracks,
+      Math.random,
+      config.difficulty
+    );
+  }, [
+    config.answerMode,
+    config.difficulty,
+    currentTrack,
+    artistTracksMap,
+    allPoolTracks,
+  ]);
 
   const clearQcmTimers = useCallback(() => {
     if (qcmTimersRef.current.p1 !== null) {
@@ -190,6 +208,7 @@ export function DuelGamePlayScreen({
         track: currentTrack,
         totalTime: config.timerSeconds,
         skipped,
+        difficulty: config.difficulty,
         p1: {
           foundMainArtist: finalP1.foundMainArtist,
           foundFeaturedArtists: finalP1.foundFeaturedArtists,
@@ -212,7 +231,7 @@ export function DuelGamePlayScreen({
         playComboChime(sfxVolumeRef.current);
       }
     },
-    [clearQcmTimers, config.timerSeconds, currentTrack]
+    [clearQcmTimers, config.difficulty, config.timerSeconds, currentTrack]
   );
 
   // Reset round on track change
@@ -239,7 +258,16 @@ export function DuelGamePlayScreen({
     setBuzzFeedback(null);
     setCurrentOutcome(null);
 
-    audio.playTrack(currentTrack.previewUrl, true, true);
+    const profile = pickAudioPlaybackProfile(config.difficulty);
+    audio.playTrack(
+      currentTrack.previewUrl,
+      true,
+      profile.shouldLoopWhileGuessing,
+      {
+        startOffsetSec: profile.startOffsetSec,
+        maxListenDurationSec: profile.maxListenDurationSec,
+      }
+    );
 
     return () => {
       clearQcmTimers();
@@ -247,10 +275,15 @@ export function DuelGamePlayScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roundIndex, currentTrack?.trackId]);
 
-  const { setLoop } = audio;
+  const { setLoop, clearClipLimit } = audio;
   useEffect(() => {
-    setLoop(phase === 'guessing');
-  }, [phase, setLoop]);
+    if (phase === 'revealed') {
+      clearClipLimit();
+      setLoop(false);
+    } else {
+      setLoop(diffMeta.maxListenDurationSec === null);
+    }
+  }, [phase, setLoop, clearClipLimit, diffMeta.maxListenDurationSec]);
 
   // Main round countdown loop
   useEffect(() => {
@@ -366,11 +399,16 @@ export function DuelGamePlayScreen({
       .filter(([, owner]) => owner !== null)
       .map(([name]) => name);
 
-    const evaluation = evaluateFreeGuess(guessText, currentTrack, {
-      mainArtist: claims.mainArtist !== null,
-      featuredArtists: alreadyClaimedFeats,
-      title: claims.title !== null,
-    });
+    const evaluation = evaluateFreeGuess(
+      guessText,
+      currentTrack,
+      {
+        mainArtist: claims.mainArtist !== null,
+        featuredArtists: alreadyClaimedFeats,
+        title: claims.title !== null,
+      },
+      config.difficulty
+    );
 
     const player = activeBuzzer;
     const playerName = player === 'p1' ? p1Label : p2Label;
@@ -707,17 +745,20 @@ export function DuelGamePlayScreen({
           >
             {state.foundMainArtist ? '✓ Artiste' : '• Artiste'}
           </span>
-          {hasFeats && (
-            <span
-              className={
-                state.foundFeaturedArtists.length > 0
-                  ? 'font-medium text-amber-300'
-                  : 'text-zinc-500'
-              }
-            >
-              {state.foundFeaturedArtists.length > 0 ? '✓ Feat' : '• Feat'}
-            </span>
-          )}
+          {hasFeats &&
+            (!hideFeatBanner ||
+              state.foundFeaturedArtists.length > 0 ||
+              state.qcmStep === 'feat') && (
+              <span
+                className={
+                  state.foundFeaturedArtists.length > 0
+                    ? 'font-medium text-amber-300'
+                    : 'text-zinc-500'
+                }
+              >
+                {state.foundFeaturedArtists.length > 0 ? '✓ Feat' : '• Feat'}
+              </span>
+            )}
           <span
             className={
               state.foundTitle ? 'font-medium text-emerald-400' : 'text-zinc-500'
@@ -940,11 +981,12 @@ export function DuelGamePlayScreen({
       <div className="mx-auto flex w-full max-w-6xl flex-col px-4 py-5 sm:px-6 sm:py-7">
         {/* Top Duel HUD Bar */}
         <header className="mb-5 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <Swords className="h-4 w-4 text-amber-400" aria-hidden="true" />
             <span className="font-mono text-sm font-semibold tabular-nums text-white">
               Piste {roundIndex + 1} / {totalRounds}
             </span>
+            <DifficultyBadge difficulty={config.difficulty} showMultiplier />
             <span className="hidden text-zinc-600 sm:inline" aria-hidden="true">
               ·
             </span>
@@ -1068,7 +1110,7 @@ export function DuelGamePlayScreen({
                   <Equalizer
                     active={audio.isPlaying}
                     size="sm"
-                    tone={hasFeats ? 'gold' : 'emerald'}
+                    tone={hasFeats && !hideFeatBanner ? 'gold' : 'emerald'}
                   />
                 </div>
               </div>
@@ -1089,7 +1131,24 @@ export function DuelGamePlayScreen({
 
           {/* Shared Audio Controls & Feat Indicator */}
           <div className="flex min-w-0 flex-1 flex-col gap-3">
-            {hasFeats && (
+            {phase === 'guessing' && audio.clipMaxDuration !== null && (
+              <div
+                data-testid="legend-short-clip-badge"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-gradient-to-r from-amber-500/15 to-rose-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Flame className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                  <span>Extrait court {audio.clipMaxDuration}s — Mode Légende</span>
+                </span>
+                {audio.clipEnded && (
+                  <span className="font-mono text-[11px] text-rose-300">
+                    Extrait terminé
+                  </span>
+                )}
+              </div>
+            )}
+
+            {hasFeats && !hideFeatBanner && (
               <div
                 data-testid="feat-detected-banner"
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2"
@@ -1109,9 +1168,14 @@ export function DuelGamePlayScreen({
             <div className="flex items-center gap-3">
               <button
                 type="button"
+                disabled={
+                  phase === 'guessing' &&
+                  audio.clipEnded &&
+                  audio.clipMaxDuration !== null
+                }
                 onClick={audio.togglePlayPause}
                 aria-label={audio.isPlaying ? 'Mettre en pause' : 'Lire l’extrait'}
-                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400"
+                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-emerald-500 text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
               >
                 {audio.isPlaying ? (
                   <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -1126,12 +1190,16 @@ export function DuelGamePlayScreen({
               <div className="min-w-0 flex-1">
                 <button
                   type="button"
+                  disabled={phase === 'guessing' && audio.clipMaxDuration !== null}
                   aria-label="Progression de l'extrait audio"
                   onClick={(e) => {
+                    if (phase === 'guessing' && audio.clipMaxDuration !== null) {
+                      return;
+                    }
                     const rect = e.currentTarget.getBoundingClientRect();
                     audio.seekTo((e.clientX - rect.left) / rect.width);
                   }}
-                  className="flex h-4 w-full cursor-pointer items-center"
+                  className="flex h-4 w-full cursor-pointer items-center disabled:cursor-default"
                 >
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                     <div
@@ -1187,7 +1255,7 @@ export function DuelGamePlayScreen({
             {/* Shared Target Slots showing who claimed each item */}
             <div
               className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${
-                hasFeats ? 'lg:grid-cols-3' : ''
+                hasFeats && !hideFeatBanner ? 'lg:grid-cols-3' : ''
               }`}
             >
               {/* Main Artist */}
@@ -1204,7 +1272,11 @@ export function DuelGamePlayScreen({
                 <div className="min-w-0">
                   <div className="text-[11px] text-zinc-400">Artiste principal</div>
                   <div className="truncate text-sm font-semibold text-white">
-                    {claims.mainArtist ? currentTrack.mainArtist : '••••••••'}
+                    {claims.mainArtist
+                      ? currentTrack.mainArtist
+                      : hideLetterHints
+                        ? 'À trouver'
+                        : '••••••••'}
                   </div>
                 </div>
                 <span
@@ -1224,9 +1296,10 @@ export function DuelGamePlayScreen({
                 </span>
               </div>
 
-              {/* Feats */}
+              {/* Feats (hidden while unclaimed in Legend mode) */}
               {currentTrack.featuredArtists.map((featName, idx) => {
                 const owner = claims.feats[featName];
+                if (hideFeatBanner && !owner) return null;
                 return (
                   <div
                     key={`${featName}-${idx}`}
@@ -1246,7 +1319,11 @@ export function DuelGamePlayScreen({
                           : ''}
                       </div>
                       <div className="truncate text-sm font-semibold text-white">
-                        {owner ? featName : '••••••••'}
+                        {owner
+                          ? featName
+                          : hideLetterHints
+                            ? 'À trouver'
+                            : '••••••••'}
                       </div>
                     </div>
                     <span
@@ -1282,7 +1359,11 @@ export function DuelGamePlayScreen({
                 <div className="min-w-0">
                   <div className="text-[11px] text-zinc-400">Titre du son</div>
                   <div className="truncate text-sm font-semibold text-white">
-                    {claims.title ? currentTrack.cleanTitle : '••••••••••••'}
+                    {claims.title
+                      ? currentTrack.cleanTitle
+                      : hideLetterHints
+                        ? 'À trouver'
+                        : '••••••••••••'}
                   </div>
                 </div>
                 <span
@@ -1460,6 +1541,11 @@ export function DuelGamePlayScreen({
                     {entry.res.breakdown.speedBonus > 0 && (
                       <span className="text-zinc-300">
                         Rapidité +{entry.res.breakdown.speedBonus}
+                      </span>
+                    )}
+                    {(entry.res.breakdown.multiplier ?? 1) > 1 && (
+                      <span className="font-semibold text-orange-300">
+                        ×{entry.res.breakdown.multiplier}
                       </span>
                     )}
                   </div>

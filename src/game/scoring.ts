@@ -1,4 +1,11 @@
-import { NormalizedTrack, RankInfo, RoundOutcome, RoundScoreBreakdown } from './types';
+import { getDifficultyMultiplier } from './difficulty';
+import {
+  DifficultyLevel,
+  NormalizedTrack,
+  RankInfo,
+  RoundOutcome,
+  RoundScoreBreakdown,
+} from './types';
 
 export const POINTS_MAIN_ARTIST = 100;
 export const POINTS_PER_FEAT = 75;
@@ -13,6 +20,7 @@ export function calculateRoundScore(params: {
   foundTitle: boolean;
   timeRemaining: number;
   totalTime: number;
+  difficulty?: DifficultyLevel;
 }): RoundScoreBreakdown {
   const {
     track,
@@ -21,6 +29,7 @@ export function calculateRoundScore(params: {
     foundTitle,
     timeRemaining,
     totalTime,
+    difficulty = 'normal',
   } = params;
 
   const totalFeats = track.featuredArtists.length;
@@ -48,8 +57,10 @@ export function calculateRoundScore(params: {
       ? Math.round(timeRatio * MAX_SPEED_BONUS * (foundTargets / totalTargets))
       : 0;
 
-  const total =
+  const baseTotal =
     mainArtistPoints + featuredPoints + titlePoints + comboBonus + speedBonus;
+  const multiplier = getDifficultyMultiplier(difficulty);
+  const total = Math.round(baseTotal * multiplier);
 
   return {
     mainArtistPoints,
@@ -57,6 +68,7 @@ export function calculateRoundScore(params: {
     titlePoints,
     comboBonus,
     speedBonus,
+    multiplier,
     total,
     isFullCombo,
   };
