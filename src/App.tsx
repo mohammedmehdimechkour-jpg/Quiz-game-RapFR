@@ -197,6 +197,56 @@ export default function App() {
       };
       setConfig(salonConfig);
       setScreen('salon_host');
+    } else if (params.get('jamaldemo') === '1') {
+      const demoConfig: GameConfig = {
+        ...DEFAULT_CONFIG,
+        playMode: 'solo',
+        filterMode: 'manual',
+        selectedArtists: ['Werenoi'],
+        difficulty: 'legend',
+        trackCount: 5,
+        timerSeconds: 20,
+      };
+      const demoTracks = [
+        { id: 9001, title: 'Télescopique', album: 'Pyramide' },
+        { id: 9002, title: 'Mauvais Œil', album: 'Carré' },
+        { id: 9003, title: 'Pyramide', album: 'Pyramide' },
+        { id: 9004, title: "Tout ce qu'il reste", album: 'Carré' },
+        { id: 9005, title: 'All Eyes on Me', album: 'Telegram 2' },
+      ];
+      const demoOutcomes: RoundOutcome[] = demoTracks.map((t) => ({
+        track: {
+          trackId: t.id,
+          sourceArtistName: 'Werenoi',
+          rawArtistName: 'Werenoi',
+          rawTrackName: t.title,
+          cleanTitle: t.title,
+          mainArtist: 'Werenoi',
+          featuredArtists: [],
+          albumName: t.album,
+          previewUrl: '',
+          artworkUrl: '',
+        },
+        foundMainArtist: true,
+        foundFeaturedArtists: [],
+        foundTitle: true,
+        skipped: false,
+        timeRemaining: 17.2,
+        totalTime: 20,
+        breakdown: {
+          mainArtistPoints: 100,
+          featuredPoints: 0,
+          titlePoints: 150,
+          speedBonus: 40,
+          comboBonus: 0,
+          multiplier: 1.5,
+          total: 290,
+          isFullCombo: true,
+        },
+      }));
+      setConfig(demoConfig);
+      setLastOutcomes(demoOutcomes);
+      setScreen('results');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

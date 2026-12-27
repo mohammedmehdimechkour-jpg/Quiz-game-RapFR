@@ -106,3 +106,19 @@ export function shouldUnlockJamalForDuelPlayer(
   );
   return totalElements > 0 && ratio >= JAMAL_ACCURACY_THRESHOLD;
 }
+
+/**
+ * Computes average time spent per round (in seconds, 1 decimal) from outcomes.
+ */
+export function calculateAverageSolveTimeSeconds(
+  outcomes: Pick<RoundOutcome, 'timeRemaining' | 'totalTime'>[]
+): number {
+  if (outcomes.length === 0) return 0;
+  let totalElapsed = 0;
+  for (const outcome of outcomes) {
+    const elapsed = Math.max(0.1, outcome.totalTime - outcome.timeRemaining);
+    totalElapsed += elapsed;
+  }
+  return Math.round((totalElapsed / outcomes.length) * 10) / 10;
+}
+

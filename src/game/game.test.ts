@@ -1022,6 +1022,16 @@ test('Jamal Easter Egg triggers ONLY for Manual Werenoi-only filter with >= 90% 
     selectedArtists: [],
   });
   assert.equal(nonWerenoiBoard[0].isJamalUnlocked, false);
+
+  const { calculateAverageSolveTimeSeconds } = await import('./easterEgg');
+  assert.equal(
+    calculateAverageSolveTimeSeconds([
+      { totalTime: 20, timeRemaining: 17.2 },
+      { totalTime: 20, timeRemaining: 17.2 },
+    ]),
+    2.8
+  );
+  assert.equal(calculateAverageSolveTimeSeconds([]), 0);
 });
 
 test('Salon give-up preserves partial points, locks guesses/QCM, counts toward early reveal, and ignores disconnected players', async () => {
