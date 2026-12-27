@@ -1,12 +1,14 @@
-import { getEligibleArtists, TRENDING_TIKTOK_FR_CATALOG } from './artists';
+import {
+  getEligibleArtists,
+  TRENDING_TIKTOK_FR_ARTIST_NAMES,
+  TRENDING_TIKTOK_FR_CATALOG,
+} from './artists';
 import {
   dedupeNormalizedTracks,
-  filterRecentTracks,
+  filterStrictTrendingRapFrTracks,
   normalizeCompact,
-  parseGenericItunesTracks,
   parseItunesTracksForArtist,
-  parseRssTopSongsFeed,
-  RawRssTopSongsResponse,
+  parseTrendingRapFrTracksForArtist,
 } from './itunesParser';
 import {
   ArtistCatalogEntry,
@@ -21,18 +23,18 @@ interface ItunesApiResponse {
 }
 
 const SESSION_CACHE_PREFIX = 'quiz_game_itunes_v1_';
-const TRENDING_CACHE_KEY = '__trending_tiktok_fr_v1__';
-const TOP_CHARTS_FR_RSS_URL =
-  'https://itunes.apple.com/fr/rss/topsongs/limit=100/json';
+const TRENDING_CACHE_KEY = '__trending_rapfr_2024_v2__';
+const TRENDING_ARTIST_CACHE_PREFIX = 'tr_rapfr_2024_v2_';
+const LEGACY_TRENDING_CACHE_KEYS = ['__trending_tiktok_fr_v1__'];
 const memoryCache = new Map<string, NormalizedTrack[]>();
 
-export function buildItunesUrl(artist: ArtistCatalogEntry): string {
+export function buildItunesUrl(artist: ArtistCatalogEntry, limit = 30): string {
   if (artist.group === 'A' && artist.itunesId) {
-    return `https://itunes.apple.com/lookup?id=${artist.itunesId}&entity=song&country=FR&limit=30`;
+    return `https://itunes.apple.com/lookup?id=${artist.itunesId}&entity=song&country=FR&limit=${limit}`;
   }
   return `https://itunes.apple.com/search?term=${encodeURIComponent(
     artist.name
-  )}&entity=song&attribute=artistTerm&country=FR&limit=30`;
+  )}&entity=song&attribute=artistTerm&country=FR&limit=${limit}`;
 }
 
 function readSessionCache(artistId: string): NormalizedTrack[] | null {
@@ -157,78 +159,70 @@ export async function fetchArtistTracks(
   return tracks;
 }
 
-/**
- * Fetches live Top Charts France tracks from Apple iTunes RSS feed (`limit=100`).
- * Keeps entries with valid `audio/x-m4a` previews and resolves remaining IDs via
- * `itunes.apple.com/lookup?id=...&country=FR` (with JSONP fallback).
- */
-async function fetchTopChartsFrTracks(timeoutMs = 7000): Promise<NormalizedTrack[]> {
+function clearLegacyTrendingSessionCache(): void {
+  for (const legacyKey of LEGACY_TRENDING_CACHE_KEYS) {
+    memoryCache.delete(legacyKey);
+  }
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch(TOP_CHARTS_FR_RSS_URL, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!response.ok) return [];
-    const feedJson = (await response.json()) as RawRssTopSongsResponse;
-    const { tracks: directTracks, lookupIds } = parseRssTopSongsFeed(feedJson);
-
-    const resolvedTracks: NormalizedTrack[] = [...directTracks];
-
-    // If some chart entries lacked direct m4a enclosures, resolve up to 40 IDs via lookup (with JSONP fallback)
-    if (lookupIds.length > 0 && resolvedTracks.length < 40) {
-      const idsToLookup = lookupIds.slice(0, 40);
-      const lookupUrl = `https://itunes.apple.com/lookup?id=${idsToLookup.join(
-        ','
-      )}&country=FR`;
-      try {
-        const rawItems = await fetchItunesRaw(lookupUrl, 8000);
-        resolvedTracks.push(...parseGenericItunesTracks(rawItems));
-      } catch {
-        // Keep whatever directTracks succeeded
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (!k) continue;
+      if (
+        k.includes('__trending_tiktok_fr_v1__') ||
+        k.startsWith(SESSION_CACHE_PREFIX + 'tr_artist_')
+      ) {
+        keysToDelete.push(k);
       }
     }
-
-    return dedupeNormalizedTracks(resolvedTracks);
+    for (const k of keysToDelete) {
+      window.sessionStorage.removeItem(k);
+    }
   } catch {
-    // Graceful fallback if RSS fails or is blocked by CORS
-    return [];
+    // Ignore storage access errors
   }
 }
 
 /**
- * Fetches popular & recent (2024+) songs for a single Trending TikTok FR artist
- * via `itunes.apple.com/search?country=FR` (with automatic JSONP fallback).
+ * Fetches ONLY recent (2024+) 100% Rap FR songs for a closed-list Trending artist
+ * via iTunes FR (exact Group A ID lookup when available, strict Group B search otherwise).
  */
-async function fetchTrendingArtistRecentTracks(
+async function fetchTrendingRapFrArtistTracks(
   artist: ArtistCatalogEntry
 ): Promise<NormalizedTrack[]> {
-  const cacheKey = `tr_artist_${artist.id}`;
+  const cacheKey = `${TRENDING_ARTIST_CACHE_PREFIX}${artist.id}`;
   const cachedMem = memoryCache.get(cacheKey);
   if (cachedMem) return cachedMem;
 
   const cachedSession = readSessionCache(cacheKey);
   if (cachedSession && cachedSession.length > 0) {
-    memoryCache.set(cacheKey, cachedSession);
-    return cachedSession;
+    const verified = filterStrictTrendingRapFrTracks(
+      cachedSession,
+      TRENDING_TIKTOK_FR_ARTIST_NAMES,
+      2024
+    );
+    if (verified.length > 0) {
+      memoryCache.set(cacheKey, verified);
+      return verified;
+    }
   }
 
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
-    artist.name
-  )}&entity=song&attribute=artistTerm&country=FR&limit=30`;
-
+  // Use limit=50 so prolific Rap FR artists return plenty of 2024+ tracks
+  const url = buildItunesUrl(artist, 50);
   const rawItems = await fetchItunesRaw(url);
-  const parsed = parseItunesTracksForArtist(rawItems, { ...artist, group: 'B' });
-  const recent = filterRecentTracks(parsed, 2024);
+  const recentRapTracks = parseTrendingRapFrTracksForArtist(
+    rawItems,
+    artist,
+    TRENDING_TIKTOK_FR_ARTIST_NAMES,
+    2024
+  );
 
-  if (recent.length > 0) {
-    memoryCache.set(cacheKey, recent);
-    writeSessionCache(cacheKey, recent);
+  if (recentRapTracks.length > 0) {
+    memoryCache.set(cacheKey, recentRapTracks);
+    writeSessionCache(cacheKey, recentRapTracks);
   }
-  return recent;
+  return recentRapTracks;
 }
 
 function buildArtistTracksMap(
@@ -249,9 +243,19 @@ async function loadTrendingTikTokSession(
   onProgress?: (progress: LoadProgress) => void,
   recentlyPlayedIds: Set<number> = new Set()
 ): Promise<LoadedSessionPool> {
-  // 1. Check session cache first so replays & consecutive games load instantly
-  let cachedPool =
+  // Always purge any legacy pop/RSS session cache entries first
+  clearLegacyTrendingSessionCache();
+
+  // 1. Check strict 100% Rap FR 2024+ session cache
+  const rawCachedPool =
     memoryCache.get(TRENDING_CACHE_KEY) ?? readSessionCache(TRENDING_CACHE_KEY);
+  const cachedPool = rawCachedPool
+    ? filterStrictTrendingRapFrTracks(
+        rawCachedPool,
+        TRENDING_TIKTOK_FR_ARTIST_NAMES,
+        2024
+      )
+    : null;
 
   if (cachedPool && cachedPool.length >= Math.max(15, config.trackCount)) {
     memoryCache.set(TRENDING_CACHE_KEY, cachedPool);
@@ -259,7 +263,7 @@ async function loadTrendingTikTokSession(
     onProgress?.({
       loadedArtists: artistTracksMap.size,
       totalArtists: artistTracksMap.size,
-      currentArtistName: 'Tendances & TikTok FR (cache)',
+      currentArtistName: 'Tendances & TikTok FR (100 % Rap FR)',
       tracksFound: cachedPool.length,
     });
     const selectedTracks = selectBalancedTracks(
@@ -276,51 +280,36 @@ async function loadTrendingTikTokSession(
     };
   }
 
-  // 2. Fetch live Top Charts France RSS first
+  // 2. Query EXCLUSIVELY the closed 30-artist Rap FR list via iTunes FR (no RSS feed)
+  const shuffledTrendingArtists = shuffle(TRENDING_TIKTOK_FR_CATALOG);
+  const targetArtistsToQuery = shuffledTrendingArtists.slice(
+    0,
+    Math.min(shuffledTrendingArtists.length, Math.max(18, config.trackCount + 8))
+  );
+  const totalSteps = targetArtistsToQuery.length;
+  let completedSteps = 0;
+
+  const combined: NormalizedTrack[] = [];
+
   onProgress?.({
     loadedArtists: 0,
-    totalArtists: 13,
-    currentArtistName: 'Top Charts France (iTunes)',
+    totalArtists: totalSteps,
+    currentArtistName: targetArtistsToQuery[0]?.name ?? 'Tendances Rap FR',
     tracksFound: 0,
   });
 
-  const rssTracks = await fetchTopChartsFrTracks();
-
-  // 3. Complement (and guarantee fallback if RSS failed/blocked) with recent 2024+ hits
-  // from the 28-artist Trending TikTok FR pool via itunes.apple.com/search?country=FR
-  const shuffledTrendingArtists = shuffle(TRENDING_TIKTOK_FR_CATALOG);
-  const artistsTargetCount = rssTracks.length >= 25 ? 12 : 18;
-  const artistsToQuery = shuffledTrendingArtists.slice(
-    0,
-    Math.min(shuffledTrendingArtists.length, artistsTargetCount)
-  );
-  const totalSteps = artistsToQuery.length + 1;
-  let completedSteps = 1;
-
-  const combined: NormalizedTrack[] = [...rssTracks];
-
-  onProgress?.({
-    loadedArtists: completedSteps,
-    totalArtists: totalSteps,
-    currentArtistName:
-      rssTracks.length > 0
-        ? `Top Charts FR (${rssTracks.length} sons)`
-        : 'Tendances TikTok FR',
-    tracksFound: combined.length,
-  });
-
   const BATCH_SIZE = 4;
-  for (let i = 0; i < artistsToQuery.length; i += BATCH_SIZE) {
-    const batch = artistsToQuery.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < targetArtistsToQuery.length; i += BATCH_SIZE) {
+    const batch = targetArtistsToQuery.slice(i, i + BATCH_SIZE);
     await Promise.all(
       batch.map(async (artist) => {
         try {
-          const tracks = await fetchTrendingArtistRecentTracks(artist);
+          const tracks = await fetchTrendingRapFrArtistTracks(artist);
           if (tracks.length > 0) {
             combined.push(...tracks);
           }
         } catch {
-          // Continue cleanly if a single artist search fails
+          // Continue cleanly if a single artist request fails
         } finally {
           completedSteps += 1;
           onProgress?.({
@@ -334,19 +323,49 @@ async function loadTrendingTikTokSession(
     );
   }
 
-  const dedupedPool = shuffle(dedupeNormalizedTracks(combined));
+  // If we still need more tracks to cover desired trackCount, query remaining artists in the closed list
+  if (combined.length < config.trackCount + 5) {
+    const remaining = shuffledTrendingArtists.slice(targetArtistsToQuery.length);
+    for (let i = 0; i < remaining.length; i += BATCH_SIZE) {
+      const batch = remaining.slice(i, i + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (artist) => {
+          try {
+            const tracks = await fetchTrendingRapFrArtistTracks(artist);
+            if (tracks.length > 0) {
+              combined.push(...tracks);
+            }
+          } catch {
+            // Continue cleanly
+          }
+        })
+      );
+      if (combined.length >= config.trackCount + 12) break;
+    }
+  }
 
-  if (dedupedPool.length === 0) {
+  // Final strict pass: 100% closed-list Rap FR lead artists, strictly released >= 2024-01-01, deduplicated
+  const strictPool = shuffle(
+    dedupeNormalizedTracks(
+      filterStrictTrendingRapFrTracks(
+        combined,
+        TRENDING_TIKTOK_FR_ARTIST_NAMES,
+        2024
+      )
+    )
+  );
+
+  if (strictPool.length === 0) {
     throw new Error(
-      'Impossible de charger les pistes Tendances & TikTok FR. Vérifie ta connexion puis réessaie.'
+      'Impossible de charger les sorties Rap FR récentes (2024+). Vérifie ta connexion puis réessaie.'
     );
   }
 
-  // Cache the merged, deduplicated pool for the whole session
-  memoryCache.set(TRENDING_CACHE_KEY, dedupedPool);
-  writeSessionCache(TRENDING_CACHE_KEY, dedupedPool);
+  // Cache the clean 100% Rap FR 2024+ pool for the session under the new v2 key
+  memoryCache.set(TRENDING_CACHE_KEY, strictPool);
+  writeSessionCache(TRENDING_CACHE_KEY, strictPool);
 
-  const artistTracksMap = buildArtistTracksMap(dedupedPool);
+  const artistTracksMap = buildArtistTracksMap(strictPool);
   const selectedTracks = selectBalancedTracks(
     artistTracksMap,
     config.trackCount,
@@ -357,7 +376,7 @@ async function loadTrendingTikTokSession(
   return {
     selectedTracks,
     artistTracksMap,
-    allPoolTracks: dedupedPool,
+    allPoolTracks: strictPool,
     artistsLoadedCount: artistTracksMap.size,
   };
 }

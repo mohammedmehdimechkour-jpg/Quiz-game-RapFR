@@ -122,33 +122,35 @@ export const ARTISTS_CATALOG: ArtistCatalogEntry[] = [
 
 export const TRENDING_TIKTOK_FR_ARTIST_NAMES: readonly string[] = [
   'La Mano 1.9',
-  'L2B',
   'Bouss',
-  'Himra',
-  'Theodora',
-  'Gims',
-  'Keblack',
-  'Tiakola',
-  'Werenoi',
-  'Jungeli',
-  'Aya Nakamura',
-  'SDM',
-  'Gazo',
+  'L2B',
   'Nono La Grinta',
-  'Genezio',
-  'Franglish',
-  'Guy2Bezbar',
-  'Favé',
+  'Himra',
   'Ven1',
   'Saïf',
-  'Jul',
+  'Lagui',
+  'Mous-K',
+  'Le Crime',
+  'Bello & Dallas',
+  'Triangle des Bermudes',
+  'Genezio',
+  'Favé',
+  'Kerchak',
+  'Timar',
+  'Jolagreen23',
+  'Tiakola',
+  'Werenoi',
+  'Gazo',
+  'SDM',
   'Ninho',
-  'Tayc',
-  'Maureen',
-  'Bamby',
-  'Kalash',
-  'Hamza',
+  'Jul',
   'PLK',
+  'Guy2Bezbar',
+  'Hamza',
+  'SCH',
+  'Zola',
+  'Leto',
+  'Koba LaD',
 ];
 
 function slugifyArtistId(name: string): string {
@@ -163,13 +165,15 @@ function slugifyArtistId(name: string): string {
 export const TRENDING_TIKTOK_FR_CATALOG: ArtistCatalogEntry[] =
   TRENDING_TIKTOK_FR_ARTIST_NAMES.map((name) => {
     const existing = ARTISTS_CATALOG.find((a) => a.name === name);
+    if (existing) {
+      // Reuse exact Group A iTunes ID lookup (or Group B entry) from main catalog
+      return { ...existing };
+    }
     return {
-      id: existing ? existing.id : `trending-${slugifyArtistId(name)}`,
+      id: `trending-${slugifyArtistId(name)}`,
       name,
-      // Always use Group B dynamic search validation for the special Trending FR pool
       group: 'B',
-      itunesId: existing?.itunesId,
-      category: existing?.category ?? 'new_wave',
+      category: 'new_wave',
     };
   });
 

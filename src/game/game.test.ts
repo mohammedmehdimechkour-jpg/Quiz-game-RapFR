@@ -10,15 +10,13 @@ import {
   getEligibleArtists,
 } from './artists';
 import {
-  RawRssTopSongsResponse,
   cleanTrackTitle,
   dedupeNormalizedTracks,
-  filterRecentTracks,
-  isPreferredTrendingGenre,
+  filterStrictTrendingRapFrTracks,
+  isReleasedSince,
   matchesGroupBArtist,
-  parseGenericItunesTracks,
   parseItunesTracksForArtist,
-  parseRssTopSongsFeed,
+  parseTrendingRapFrTracksForArtist,
   splitArtistList,
 } from './itunesParser';
 import { evaluateFreeGuess, isFuzzyMatch, levenshteinDistance } from './matcher';
@@ -564,185 +562,175 @@ test('Salon host state enforces 6-player cap, idempotent reconnect, and authorit
   assert.equal(committed.leaderboard[1].position, 2);
 });
 
-test('Trending TikTok FR pool has 28 artists and aliases match cleanly', () => {
-  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.length, 28);
-  assert.equal(TRENDING_TIKTOK_FR_CATALOG.length, 28);
-  assert.equal(getEligibleArtists('trending', []).length, 28);
-  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Theodora'));
-  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Aya Nakamura'));
+test('Trending TikTok FR pool has exactly 30 100% Rap FR artists and reuses Group A iTunes IDs', () => {
+  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.length, 30);
+  assert.equal(TRENDING_TIKTOK_FR_CATALOG.length, 30);
+  assert.equal(getEligibleArtists('trending', []).length, 30);
+
+  // Verify newly added buzzing Rap FR artists are present
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('La Mano 1.9'));
   assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Nono La Grinta'));
-  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Jungeli'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Timar'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Jolagreen23'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Genezio'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Triangle des Bermudes'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Bello & Dallas'));
 
-  // Aliases & tolerance for Trending artists
-  assert.equal(isFuzzyMatch('aya', 'Aya Nakamura', true), true);
+  // Zero pop / variété / English artists in closed list
+  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Aya Nakamura'), false);
+  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Gims'), false);
+  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Tayc'), false);
+
+  // Group A exact iTunes IDs are reused
+  const ninho = TRENDING_TIKTOK_FR_CATALOG.find((a) => a.name === 'Ninho');
+  assert.equal(ninho?.group, 'A');
+  assert.equal(ninho?.itunesId, 320366644);
+  const bouss = TRENDING_TIKTOK_FR_CATALOG.find((a) => a.name === 'Bouss');
+  assert.equal(bouss?.group, 'A');
+  assert.equal(bouss?.itunesId, 347191506);
+  const tdb = TRENDING_TIKTOK_FR_CATALOG.find(
+    (a) => a.name === 'Triangle des Bermudes'
+  );
+  assert.equal(tdb?.group, 'A');
+  assert.equal(tdb?.itunesId, 1699016233);
+
+  // Group B artists use strict search
+  const jolagreen = TRENDING_TIKTOK_FR_CATALOG.find((a) => a.name === 'Jolagreen23');
+  assert.equal(jolagreen?.group, 'B');
+
+  // Aliases & tolerance for buzzing Rap FR artists
   assert.equal(isFuzzyMatch('nono', 'Nono La Grinta', true), true);
-  assert.equal(isFuzzyMatch('theodora', 'Theodora', true), true);
-  assert.equal(isFuzzyMatch('keblack', 'Keblack', true), true);
+  assert.equal(isFuzzyMatch('jolagreen', 'Jolagreen23', true), true);
+  assert.equal(isFuzzyMatch('jola', 'Jolagreen23', true), true);
+  assert.equal(isFuzzyMatch('timar', 'Timar', true), true);
+  assert.equal(isFuzzyMatch('genezio', 'Genezio', true), true);
 });
 
-test('parseRssTopSongsFeed extracts audio/x-m4a previews, collects lookupIds, and prioritizes urban/FR genres', () => {
-  assert.equal(isPreferredTrendingGenre('Hip-Hop/Rap'), true);
-  assert.equal(isPreferredTrendingGenre('Pop'), true);
-  assert.equal(isPreferredTrendingGenre('Afrobeats'), true);
-  assert.equal(isPreferredTrendingGenre('Musique française'), true);
-  assert.equal(isPreferredTrendingGenre('Classical'), false);
-
-  const mockRss: RawRssTopSongsResponse = {
-    feed: {
-      entry: [
-        // 1. Classical genre -> excluded
-        {
-          id: { attributes: { 'im:id': '1000' } },
-          'im:name': { label: 'Symphony No. 5' },
-          'im:artist': { label: 'Beethoven' },
-          'im:releaseDate': { label: '2025-01-01T00:00:00-07:00' },
-          category: { attributes: { term: 'Classical' } },
-          link: {
-            attributes: {
-              rel: 'enclosure',
-              type: 'audio/x-m4a',
-              href: 'https://audio-ssl.itunes.apple.com/symphony.m4a',
-            },
-          },
-        },
-        // 2. Older preferred genre track with m4a preview
-        {
-          id: { attributes: { 'im:id': '2001' } },
-          'im:name': { label: 'Old Hit' },
-          'im:artist': { label: 'Gims' },
-          'im:releaseDate': { label: '2018-05-01T00:00:00-07:00' },
-          category: { attributes: { term: 'Pop' } },
-          link: [
-            {
-              attributes: {
-                rel: 'enclosure',
-                type: 'audio/x-m4a',
-                href: 'https://audio-ssl.itunes.apple.com/oldhit.m4a',
-              },
-            },
-          ],
-        },
-        // 3. Recent Hip-Hop/Rap track with feat & m4a preview (should be prioritized before #2)
-        {
-          id: { attributes: { 'im:id': '2002' } },
-          'im:name': { label: 'Spider (feat. Dystinct)' },
-          'im:artist': { label: 'Gims' },
-          'im:collection': { 'im:name': { label: 'Le Nord se souvient' } },
-          'im:image': [{ label: 'https://is1-ssl.mzstatic.com/image/170x170bb.jpg' }],
-          'im:releaseDate': { label: '2024-06-15T00:00:00-07:00' },
-          category: { attributes: { term: 'Hip-Hop/Rap' } },
-          link: [
-            { attributes: { rel: 'alternate', type: 'text/html', href: 'https://music.apple.com/fr/2002' } },
-            {
-              attributes: {
-                rel: 'enclosure',
-                type: 'audio/x-m4a',
-                href: 'https://audio-ssl.itunes.apple.com/spider.m4a',
-              },
-            },
-          ],
-        },
-        // 4. Recent Afrobeats entry without m4a enclosure -> queued in lookupIds
-        {
-          id: { attributes: { 'im:id': '2003' } },
-          'im:name': { label: 'Petit génie' },
-          'im:artist': { label: 'Jungeli' },
-          'im:releaseDate': { label: '2024-02-10T00:00:00-07:00' },
-          category: { attributes: { term: 'Afrobeats' } },
-          link: [{ attributes: { rel: 'alternate', type: 'text/html', href: 'https://music.apple.com/fr/2003' } }],
-        },
-      ],
-    },
-  };
-
-  const parsed = parseRssTopSongsFeed(mockRss);
-  assert.equal(parsed.tracks.length, 2);
-  // Recent Hip-Hop/Rap track comes first
-  assert.equal(parsed.tracks[0].trackId, 2002);
-  assert.equal(parsed.tracks[0].cleanTitle, 'Spider');
-  assert.equal(parsed.tracks[0].mainArtist, 'Gims');
-  assert.deepEqual(parsed.tracks[0].featuredArtists, ['Dystinct']);
-  assert.equal(parsed.tracks[0].artworkUrl, 'https://is1-ssl.mzstatic.com/image/600x600bb.jpg');
-  // Older preferred genre track comes second
-  assert.equal(parsed.tracks[1].trackId, 2001);
-  // Entry without enclosure is queued for lookup
-  assert.deepEqual(parsed.lookupIds, [2003]);
+test('isReleasedSince strictly requires releaseDate >= 2024-01-01', () => {
+  assert.equal(isReleasedSince('2024-01-01T00:00:00Z', 2024), true);
+  assert.equal(isReleasedSince('2025-03-14T08:00:00Z', 2024), true);
+  assert.equal(isReleasedSince('2024', 2024), true);
+  assert.equal(isReleasedSince('2023-12-31T23:59:59Z', 2024), false);
+  assert.equal(isReleasedSince('2021-06-01T08:00:00Z', 2024), false);
+  assert.equal(isReleasedSince(undefined, 2024), false);
+  assert.equal(isReleasedSince('', 2024), false);
 });
 
-test('parseGenericItunesTracks, filterRecentTracks, and dedupeNormalizedTracks clean Trending pools', () => {
+test('parseTrendingRapFrTracksForArtist strictly blocks pre-2024 classics, homonyms, and non-list/pop/English lead artists', () => {
+  const belloEntry = TRENDING_TIKTOK_FR_CATALOG.find(
+    (a) => a.name === 'Bello & Dallas'
+  )!;
   const raw: RawItunesItem[] = [
+    // Valid 2024 track with protected duo name & feat -> KEPT
     {
       wrapperType: 'track',
       kind: 'song',
-      trackId: 3001,
-      artistName: 'Theodora',
-      trackName: 'KONGOLESE SOUS BBL',
-      collectionName: 'BAD BOY LOVESTORY',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/3001.m4a',
+      trackId: 4001,
+      artistName: 'Bello & Dallas',
+      trackName: 'Terrain (feat. La Mano 1.9)',
+      collectionName: 'Single',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/4001.m4a',
       artworkUrl100: 'https://is1-ssl.mzstatic.com/image/100x100bb.jpg',
-      releaseDate: '2024-11-01T08:00:00Z',
+      releaseDate: '2024-09-12T08:00:00Z',
     },
+    // Duplicate remix -> DEDUPLICATED
     {
       wrapperType: 'track',
       kind: 'song',
-      trackId: 3002,
-      artistName: 'Theodora',
-      trackName: 'KONGOLESE SOUS BBL [Remix]',
-      collectionName: 'BAD BOY LOVESTORY',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/3002.m4a',
-      releaseDate: '2025-01-10T08:00:00Z',
+      trackId: 4002,
+      artistName: 'Bello & Dallas',
+      trackName: 'Terrain [Remix]',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/4002.m4a',
+      releaseDate: '2025-01-05T08:00:00Z',
     },
+    // Older pre-2024 track -> REJECTED (no fallback to old classics!)
     {
       wrapperType: 'track',
       kind: 'song',
-      trackId: 3003,
-      artistName: 'Theodora',
-      trackName: 'Older Song',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/3003.m4a',
-      releaseDate: '2021-03-01T08:00:00Z',
+      trackId: 4003,
+      artistName: 'Bello & Dallas',
+      trackName: 'Ancien Classic',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/4003.m4a',
+      releaseDate: '2022-05-01T08:00:00Z',
     },
+    // English/pop lead artist featuring Bello & Dallas -> REJECTED (mainArtist not in closed list!)
     {
       wrapperType: 'track',
       kind: 'song',
-      trackId: 3004,
-      artistName: 'Theodora',
-      trackName: 'New Hit 2025',
-      previewUrl: 'https://audio-ssl.itunes.apple.com/3004.m4a',
+      trackId: 4004,
+      artistName: 'Taylor Swift & Bello & Dallas',
+      trackName: 'Pop Crossover',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/4004.m4a',
+      releaseDate: '2025-02-01T08:00:00Z',
+    },
+    // Homonym artist -> REJECTED
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 4005,
+      artistName: 'Bello & Dallas Band USA',
+      trackName: 'Country Song',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/4005.m4a',
       releaseDate: '2025-02-01T08:00:00Z',
     },
   ];
 
-  const generic = parseGenericItunesTracks(raw);
-  // Duplicate remix removed
-  assert.equal(generic.length, 3);
-  const recent = filterRecentTracks(generic, 2024);
-  assert.equal(recent.length, 2);
-  assert.ok(recent.every((t) => Number(t.releaseYear) >= 2024));
+  const tracks = parseTrendingRapFrTracksForArtist(
+    raw,
+    belloEntry,
+    TRENDING_TIKTOK_FR_ARTIST_NAMES,
+    2024
+  );
 
-  // Fallback when no tracks are >= 2024
-  const onlyOld = dedupeNormalizedTracks([generic[1]]);
-  assert.equal(filterRecentTracks(onlyOld, 2024).length, 1);
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].trackId, 4001);
+  assert.equal(tracks[0].mainArtist, 'Bello & Dallas');
+  assert.deepEqual(tracks[0].featuredArtists, ['La Mano 1.9']);
+  assert.equal(tracks[0].cleanTitle, 'Terrain');
+  assert.equal(tracks[0].releaseYear, '2024');
+
+  // Verify strict filter rejects non-list pop/English NormalizedTrack even if cached
+  const fakePopTrack: NormalizedTrack = {
+    trackId: 9999,
+    sourceArtistName: 'Céline Dion',
+    rawArtistName: 'Céline Dion',
+    rawTrackName: 'Pop Song',
+    mainArtist: 'Céline Dion',
+    featuredArtists: [],
+    cleanTitle: 'Pop Song',
+    albumName: 'Pop',
+    previewUrl: 'https://audio-ssl.itunes.apple.com/9999.m4a',
+    artworkUrl: 'https://example.com/9999.jpg',
+    releaseYear: '2025',
+  };
+  const filtered = filterStrictTrendingRapFrTracks(
+    dedupeNormalizedTracks([...tracks, fakePopTrack]),
+    TRENDING_TIKTOK_FR_ARTIST_NAMES,
+    2024
+  );
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].mainArtist, 'Bello & Dallas');
 });
 
-test('QCM builder draws artist and title distractors from the Trending pool when >= 6 pool artists exist', () => {
-  const trendingArtists = [
-    'Theodora',
-    'Aya Nakamura',
-    'Jungeli',
-    'Keblack',
-    'Tayc',
-    'Maureen',
-    'Bamby',
+test('QCM builder draws artist and title distractors strictly from the Trending 100% Rap FR pool', () => {
+  const trendingRapArtists = [
+    'La Mano 1.9',
+    'Nono La Grinta',
+    'Timar',
+    'Jolagreen23',
+    'Genezio',
+    'Bouss',
+    'Himra',
   ];
-  const pool: NormalizedTrack[] = trendingArtists.map((artist, idx) => ({
+  const pool: NormalizedTrack[] = trendingRapArtists.map((artist, idx) => ({
     trackId: 9000 + idx,
     sourceArtistName: artist,
     rawArtistName: artist,
-    rawTrackName: `Hit ${idx + 1}`,
+    rawTrackName: `Banger ${idx + 1}`,
     mainArtist: artist,
-    featuredArtists: idx === 0 ? ['Aya Nakamura'] : [],
-    cleanTitle: `Hit ${idx + 1}`,
-    albumName: 'Trending',
+    featuredArtists: idx === 0 ? ['Genezio'] : [],
+    cleanTitle: `Banger ${idx + 1}`,
+    albumName: 'Trending Rap FR',
     previewUrl: `https://example.com/${idx}.m4a`,
     artworkUrl: `https://example.com/${idx}.jpg`,
     releaseYear: '2025',
@@ -755,16 +743,17 @@ test('QCM builder draws artist and title distractors from the Trending pool when
 
   const qcm = buildQcmQuestions(pool[0], map, pool, () => 0.37);
   assert.equal(qcm.artistChoices.length, 4);
-  assert.ok(qcm.artistChoices.includes('Theodora'));
+  assert.ok(qcm.artistChoices.includes('La Mano 1.9'));
   for (const choice of qcm.artistChoices) {
     assert.ok(
-      trendingArtists.includes(choice),
-      `Expected artist choice "${choice}" to come from the Trending pool`
+      trendingRapArtists.includes(choice),
+      `Expected artist choice "${choice}" to come from the Trending Rap FR pool`
     );
   }
   assert.equal(qcm.featChoices.length, 4);
-  assert.ok(qcm.featChoices.includes('Aya Nakamura'));
+  assert.ok(qcm.featChoices.includes('Genezio'));
   assert.equal(qcm.titleChoices.length, 4);
-  assert.ok(qcm.titleChoices.includes('Hit 1'));
+  assert.ok(qcm.titleChoices.includes('Banger 1'));
 });
+
 

@@ -21,8 +21,11 @@ export const ARTIST_ALIASES: Record<string, string[]> = {
   Tiakola: ['tiakola', 'tiako'],
   Ninho: ['ninho', 'ni'],
   Jul: ['jul', 'j u l'],
-  'Aya Nakamura': ['aya nakamura', 'aya'],
   'Nono La Grinta': ['nono la grinta', 'nono'],
+  Jolagreen23: ['jolagreen23', 'jolagreen', 'jola green 23', 'jola green', 'jola'],
+  Genezio: ['genezio', 'génézio'],
+  Timar: ['timar'],
+  'Aya Nakamura': ['aya nakamura', 'aya'],
   Keblack: ['keblack', 'ke black'],
   Theodora: ['theodora', 'théodora'],
 };

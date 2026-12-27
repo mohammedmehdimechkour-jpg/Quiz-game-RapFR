@@ -48,20 +48,14 @@ export function buildQcmQuestions(
   const mainCompact = normalizeCompact(track.mainArtist);
   const featCompacts = new Set(track.featuredArtists.map(normalizeCompact));
 
-  // Prefer artists from the active loaded pool (e.g. Tendances & TikTok FR) so distractors
-  // always feel cohesive with the chosen filter, falling back to ARTISTS_CATALOG if needed.
+  // Prefer lead artists from the active loaded pool (e.g. Tendances 100 % Rap FR) so
+  // distractors always come from the active Rap FR artist pool rather than obscure guest credits.
   const poolArtistMap = new Map<string, string>();
   for (const t of allPoolTracks) {
-    const addCandidate = (name: string) => {
-      const compact = normalizeCompact(name);
-      if (!compact || compact === mainCompact || featCompacts.has(compact)) return;
-      if (!poolArtistMap.has(compact)) {
-        poolArtistMap.set(compact, name);
-      }
-    };
-    addCandidate(t.mainArtist);
-    for (const f of t.featuredArtists) {
-      addCandidate(f);
+    const compact = normalizeCompact(t.mainArtist);
+    if (!compact || compact === mainCompact || featCompacts.has(compact)) continue;
+    if (!poolArtistMap.has(compact)) {
+      poolArtistMap.set(compact, t.mainArtist);
     }
   }
 

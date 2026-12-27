@@ -51,8 +51,7 @@ const FILTER_OPTIONS: Array<{
   {
     id: 'trending',
     title: 'Tendances & TikTok FR',
-    detail:
-      'Hits viraux TikTok FR, Top Charts France et sorties récentes (Rap, Afro, Pop urbaine)',
+    detail: 'Sons Rap FR viraux sur TikTok et sorties récentes (100 % Rap FR)',
   },
   {
     id: 'feats',

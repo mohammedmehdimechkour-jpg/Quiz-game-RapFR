@@ -240,264 +240,96 @@ export function parseItunesTracksForArtist(
   return [...leadTracks, ...guestTracks];
 }
 
-export interface RawRssLink {
-  attributes?: {
-    rel?: string;
-    type?: string;
-    href?: string;
-  };
-}
+const TRENDING_MIN_RELEASE_TIMESTAMP = Date.UTC(2024, 0, 1, 0, 0, 0);
 
-export interface RawRssEntry {
-  id?: {
-    label?: string;
-    attributes?: {
-      'im:id'?: string;
-    };
-  };
-  'im:name'?: { label?: string };
-  'im:artist'?: { label?: string };
-  'im:collection'?: {
-    'im:name'?: { label?: string };
-  };
-  'im:image'?: Array<{
-    label?: string;
-    attributes?: { height?: string };
-  }>;
-  'im:releaseDate'?: {
-    label?: string;
-  };
-  category?: {
-    attributes?: {
-      term?: string;
-      label?: string;
-    };
-  };
-  link?: RawRssLink | RawRssLink[];
-}
+/**
+ * Strictly checks that an iTunes `releaseDate` (ISO timestamp or YYYY string)
+ * is on or after January 1, 2024 (`minYear-01-01`). Missing/unparseable dates return false.
+ */
+export function isReleasedSince(
+  releaseDateOrYear: string | undefined,
+  minYear = 2024
+): boolean {
+  if (!releaseDateOrYear || !releaseDateOrYear.trim()) return false;
+  const trimmed = releaseDateOrYear.trim();
 
-export interface RawRssTopSongsResponse {
-  feed?: {
-    entry?: RawRssEntry[];
-  };
-}
+  if (/^\d{4}$/.test(trimmed)) {
+    const year = Number.parseInt(trimmed, 10);
+    return Number.isFinite(year) && year >= minYear;
+  }
 
-const PREFERRED_TRENDING_GENRE_PATTERNS: RegExp[] = [
-  /hip[\s-]?hop/i,
-  /\brap\b/i,
-  /\bpop\b/i,
-  /r&b|rnb|\bsoul\b/i,
-  /\bafro/i,
-  /french\s*pop/i,
-  /musique\s*fran/i,
-  /vari[eé]t[eé]/i,
-  /\burbain|\burban\b/i,
-  /dancehall|reggaeton|latino|world|musiques?\s+du\s+monde/i,
-];
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    const minMs =
+      minYear === 2024
+        ? TRENDING_MIN_RELEASE_TIMESTAMP
+        : Date.UTC(minYear, 0, 1, 0, 0, 0);
+    return parsedMs >= minMs;
+  }
 
-export function isPreferredTrendingGenre(genre?: string): boolean {
-  if (!genre || !genre.trim()) return true;
-  return PREFERRED_TRENDING_GENRE_PATTERNS.some((re) => re.test(genre));
-}
+  const yearPrefix = trimmed.slice(0, 4);
+  if (/^\d{4}$/.test(yearPrefix)) {
+    const year = Number.parseInt(yearPrefix, 10);
+    return Number.isFinite(year) && year >= minYear;
+  }
 
-function buildNormalizedTrackFromFields(params: {
-  trackId: number;
-  rawArtistName: string;
-  rawTrackName: string;
-  albumName?: string;
-  previewUrl: string;
-  artworkUrl?: string;
-  releaseDate?: string;
-}): NormalizedTrack | null {
-  const {
-    trackId,
-    rawArtistName,
-    rawTrackName,
-    albumName,
-    previewUrl,
-    artworkUrl,
-    releaseDate,
-  } = params;
-
-  if (!trackId || !rawArtistName.trim() || !rawTrackName.trim()) return null;
-  if (!previewUrl || !/^https?:\/\//i.test(previewUrl)) return null;
-
-  const cleanTitle = cleanTrackTitle(rawTrackName);
-  if (!normalizeCompact(cleanTitle)) return null;
-
-  const artistNameParts = splitArtistList(rawArtistName);
-  const titleFeats = extractTitleFeatures(rawTrackName);
-
-  const mainArtist =
-    artistNameParts.length > 0 ? artistNameParts[0] : rawArtistName.trim();
-  const secondaryFromArtistField =
-    artistNameParts.length > 1 ? artistNameParts.slice(1) : [];
-
-  const featuredArtists = dedupeArtistNames(
-    [...secondaryFromArtistField, ...titleFeats],
-    mainArtist
-  );
-
-  const releaseYear = releaseDate ? releaseDate.slice(0, 4) : undefined;
-
-  return {
-    trackId,
-    sourceArtistName: mainArtist,
-    rawArtistName: rawArtistName.trim(),
-    rawTrackName: rawTrackName.trim(),
-    mainArtist,
-    featuredArtists,
-    cleanTitle,
-    albumName: albumName?.trim() || 'Single',
-    previewUrl,
-    artworkUrl: upgradeArtworkUrl(artworkUrl),
-    releaseYear,
-  };
-}
-
-export interface ParsedRssTopSongs {
-  tracks: NormalizedTrack[];
-  lookupIds: number[];
+  return false;
 }
 
 /**
- * Parses Apple iTunes FR Top Songs RSS JSON (`topsongs/limit=100/json`).
- * Prioritizes Hip-Hop/Rap, Pop, R&B, Afrobeats & Musique française and recent releases.
- * Returns normalized tracks that already carry a valid `audio/x-m4a` enclosure preview,
- * plus track IDs that can be resolved via `itunes.apple.com/lookup?id=...&country=FR`.
+ * Strictly filters normalized tracks to keep ONLY:
+ * 1. Songs released from `minYear`-01-01 onward (no fallback to older classics)
+ * 2. Songs whose `mainArtist` exactly matches (normalized) an artist in `allowedArtistNames`
+ * 3. Deduplicated songs with valid previewUrl & cleanTitle
  */
-export function parseRssTopSongsFeed(
-  feedJson: RawRssTopSongsResponse
-): ParsedRssTopSongs {
-  const entries = feedJson?.feed?.entry;
-  if (!Array.isArray(entries) || entries.length === 0) {
-    return { tracks: [], lookupIds: [] };
-  }
-
-  const preferredTracks: NormalizedTrack[] = [];
-  const otherTracks: NormalizedTrack[] = [];
-  const preferredLookupIds: number[] = [];
-  const otherLookupIds: number[] = [];
-
-  for (const entry of entries) {
-    const rawId = entry.id?.attributes?.['im:id'];
-    const trackId = rawId ? Number.parseInt(rawId, 10) : NaN;
-    if (!Number.isFinite(trackId) || trackId <= 0) continue;
-
-    const genre =
-      entry.category?.attributes?.term || entry.category?.attributes?.label || '';
-    const isPreferredGenre = isPreferredTrendingGenre(genre);
-
-    const releaseDate = entry['im:releaseDate']?.label;
-    const yearNum = releaseDate ? Number.parseInt(releaseDate.slice(0, 4), 10) : NaN;
-    const isRecent = !Number.isFinite(yearNum) || yearNum >= 2023;
-    const prioritized = isPreferredGenre && isRecent;
-
-    // Extract `audio/x-m4a` preview link if present in RSS entry
-    const links = Array.isArray(entry.link)
-      ? entry.link
-      : entry.link
-        ? [entry.link]
-        : [];
-    const previewLink = links.find(
-      (l) =>
-        l?.attributes?.href &&
-        /^https?:\/\//i.test(l.attributes.href) &&
-        (l.attributes.type === 'audio/x-m4a' ||
-          l.attributes.rel === 'enclosure' ||
-          /\.m4a(?:\?|$)/i.test(l.attributes.href))
-    );
-
-    if (previewLink?.attributes?.href) {
-      const images = entry['im:image'] ?? [];
-      const largestImg =
-        images.length > 0 ? images[images.length - 1]?.label : undefined;
-
-      const normalized = buildNormalizedTrackFromFields({
-        trackId,
-        rawArtistName: entry['im:artist']?.label ?? '',
-        rawTrackName: entry['im:name']?.label ?? '',
-        albumName: entry['im:collection']?.['im:name']?.label,
-        previewUrl: previewLink.attributes.href,
-        artworkUrl: largestImg,
-        releaseDate,
-      });
-
-      if (normalized) {
-        if (prioritized) {
-          preferredTracks.push(normalized);
-        } else if (isPreferredGenre) {
-          otherTracks.push(normalized);
-        }
-        continue;
-      }
-    }
-
-    if (prioritized) {
-      preferredLookupIds.push(trackId);
-    } else if (isPreferredGenre) {
-      otherLookupIds.push(trackId);
-    }
-  }
-
-  const selectedTracks =
-    preferredTracks.length >= 25
-      ? preferredTracks
-      : [...preferredTracks, ...otherTracks];
-  const selectedLookupIds =
-    preferredLookupIds.length >= 25
-      ? preferredLookupIds
-      : [...preferredLookupIds, ...otherLookupIds];
-
-  return {
-    tracks: dedupeNormalizedTracks(selectedTracks),
-    lookupIds: selectedLookupIds,
-  };
-}
-
-/**
- * Parses raw iTunes Lookup / Search song items without restricting to a single catalog artist
- * (used for resolving RSS Top Charts IDs).
- */
-export function parseGenericItunesTracks(
-  items: RawItunesItem[]
-): NormalizedTrack[] {
-  const tracks: NormalizedTrack[] = [];
-  for (const item of items) {
-    if (item.wrapperType !== 'track' || item.kind !== 'song') continue;
-    if (!item.trackId || !item.trackName || !item.artistName || !item.previewUrl) {
-      continue;
-    }
-    const normalized = buildNormalizedTrackFromFields({
-      trackId: item.trackId,
-      rawArtistName: item.artistName,
-      rawTrackName: item.trackName,
-      albumName: item.collectionName,
-      previewUrl: item.previewUrl,
-      artworkUrl: item.artworkUrl100 || item.artworkUrl60,
-      releaseDate: item.releaseDate,
-    });
-    if (normalized) {
-      tracks.push(normalized);
-    }
-  }
-  return dedupeNormalizedTracks(tracks);
-}
-
-/**
- * Keeps tracks released from `minYear` onward (defaults to 2024 for Trending FR).
- * Falls back to the full list when an artist has fewer than 2 qualifying recent tracks.
- */
-export function filterRecentTracks(
+export function filterStrictTrendingRapFrTracks(
   tracks: NormalizedTrack[],
+  allowedArtistNames: readonly string[],
   minYear = 2024
 ): NormalizedTrack[] {
-  const recent = tracks.filter((t) => {
-    if (!t.releaseYear) return false;
-    const year = Number.parseInt(t.releaseYear, 10);
-    return Number.isFinite(year) && year >= minYear;
+  const allowedCompactSet = new Set(
+    allowedArtistNames.map((name) => normalizeCompact(name)).filter(Boolean)
+  );
+
+  const filtered = tracks.filter((track) => {
+    if (!track.previewUrl || !/^https?:\/\//i.test(track.previewUrl)) {
+      return false;
+    }
+    if (!isReleasedSince(track.releaseYear, minYear)) {
+      return false;
+    }
+    const mainCompact = normalizeCompact(track.mainArtist);
+    if (!mainCompact || !allowedCompactSet.has(mainCompact)) {
+      return false;
+    }
+    return true;
   });
-  return recent.length >= 2 ? recent : recent.length > 0 ? recent : tracks;
+
+  return dedupeNormalizedTracks(filtered);
+}
+
+/**
+ * Parses raw iTunes items for a Trending 100% Rap FR artist:
+ * - Pre-filters raw items to `releaseDate >= 2024-01-01` so older songs cannot shadow newer titles
+ * - Applies standard Group A/B parsing (strict homonym rejection, feat detection,
+ *   protected group names "Bello & Dallas" and "Triangle des Bermudes", cleanTitle)
+ * - Strictly rejects any track whose `mainArtist` is not in the closed Rap FR list
+ */
+export function parseTrendingRapFrTracksForArtist(
+  items: RawItunesItem[],
+  artistEntry: ArtistCatalogEntry,
+  allowedArtistNames: readonly string[],
+  minYear = 2024
+): NormalizedTrack[] {
+  const recentRawItems = items.filter(
+    (item) =>
+      item.wrapperType === 'track' &&
+      item.kind === 'song' &&
+      isReleasedSince(item.releaseDate, minYear)
+  );
+
+  const parsed = parseItunesTracksForArtist(recentRawItems, artistEntry);
+  return filterStrictTrendingRapFrTracks(parsed, allowedArtistNames, minYear);
 }
 
 /**
@@ -524,4 +356,5 @@ export function dedupeNormalizedTracks(
   }
   return out;
 }
+
 
