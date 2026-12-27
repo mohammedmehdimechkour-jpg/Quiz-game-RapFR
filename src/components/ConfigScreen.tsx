@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   Clock,
+  Flame,
   Keyboard,
   ListChecks,
   Music2,
@@ -46,6 +47,12 @@ const FILTER_OPTIONS: Array<{
     id: 'all',
     title: 'Tous les 34 artistes',
     detail: 'Catalogue complet Rap FR (Groupes A & B)',
+  },
+  {
+    id: 'trending',
+    title: 'Tendances & TikTok FR',
+    detail:
+      'Hits viraux TikTok FR, Top Charts France et sorties récentes (Rap, Afro, Pop urbaine)',
   },
   {
     id: 'feats',
@@ -185,6 +192,7 @@ export function ConfigScreen({
                     type="button"
                     role="radio"
                     aria-checked={active}
+                    data-testid={`filter-${option.id}`}
                     onClick={() =>
                       onChangeConfig({ ...config, filterMode: option.id })
                     }
@@ -195,8 +203,19 @@ export function ConfigScreen({
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-sm font-semibold">
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                        {option.id === 'trending' && (
+                          <Flame
+                            className="h-4 w-4 shrink-0 text-amber-400"
+                            aria-hidden="true"
+                          />
+                        )}
                         <span>{option.title}</span>
+                        {option.id === 'trending' && (
+                          <span className="inline-flex items-center rounded border border-amber-400/35 bg-amber-400/12 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-amber-300">
+                            Viral / Du moment
+                          </span>
+                        )}
                         {option.id === 'feats' && (
                           <Users
                             className="h-3.5 w-3.5 text-amber-400"

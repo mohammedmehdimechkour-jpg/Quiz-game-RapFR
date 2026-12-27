@@ -1,5 +1,6 @@
 export type ArtistFilterMode =
   | 'all'
+  | 'trending'
   | 'feats'
   | 'new_wave'
   | 'classics'

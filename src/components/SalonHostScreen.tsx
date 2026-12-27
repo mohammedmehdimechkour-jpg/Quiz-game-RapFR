@@ -76,6 +76,8 @@ function getFilterLabel(config: GameConfig): string {
   switch (config.filterMode) {
     case 'all':
       return 'Tous les 34 artistes';
+    case 'trending':
+      return 'Tendances & TikTok FR';
     case 'feats':
       return 'Mode Feats uniquement';
     case 'new_wave':

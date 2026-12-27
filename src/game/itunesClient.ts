@@ -1,5 +1,13 @@
-import { getEligibleArtists } from './artists';
-import { normalizeCompact, parseItunesTracksForArtist } from './itunesParser';
+import { getEligibleArtists, TRENDING_TIKTOK_FR_CATALOG } from './artists';
+import {
+  dedupeNormalizedTracks,
+  filterRecentTracks,
+  normalizeCompact,
+  parseGenericItunesTracks,
+  parseItunesTracksForArtist,
+  parseRssTopSongsFeed,
+  RawRssTopSongsResponse,
+} from './itunesParser';
 import {
   ArtistCatalogEntry,
   GameConfig,
@@ -13,6 +21,9 @@ interface ItunesApiResponse {
 }
 
 const SESSION_CACHE_PREFIX = 'quiz_game_itunes_v1_';
+const TRENDING_CACHE_KEY = '__trending_tiktok_fr_v1__';
+const TOP_CHARTS_FR_RSS_URL =
+  'https://itunes.apple.com/fr/rss/topsongs/limit=100/json';
 const memoryCache = new Map<string, NormalizedTrack[]>();
 
 export function buildItunesUrl(artist: ArtistCatalogEntry): string {
@@ -146,6 +157,211 @@ export async function fetchArtistTracks(
   return tracks;
 }
 
+/**
+ * Fetches live Top Charts France tracks from Apple iTunes RSS feed (`limit=100`).
+ * Keeps entries with valid `audio/x-m4a` previews and resolves remaining IDs via
+ * `itunes.apple.com/lookup?id=...&country=FR` (with JSONP fallback).
+ */
+async function fetchTopChartsFrTracks(timeoutMs = 7000): Promise<NormalizedTrack[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const response = await fetch(TOP_CHARTS_FR_RSS_URL, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!response.ok) return [];
+    const feedJson = (await response.json()) as RawRssTopSongsResponse;
+    const { tracks: directTracks, lookupIds } = parseRssTopSongsFeed(feedJson);
+
+    const resolvedTracks: NormalizedTrack[] = [...directTracks];
+
+    // If some chart entries lacked direct m4a enclosures, resolve up to 40 IDs via lookup (with JSONP fallback)
+    if (lookupIds.length > 0 && resolvedTracks.length < 40) {
+      const idsToLookup = lookupIds.slice(0, 40);
+      const lookupUrl = `https://itunes.apple.com/lookup?id=${idsToLookup.join(
+        ','
+      )}&country=FR`;
+      try {
+        const rawItems = await fetchItunesRaw(lookupUrl, 8000);
+        resolvedTracks.push(...parseGenericItunesTracks(rawItems));
+      } catch {
+        // Keep whatever directTracks succeeded
+      }
+    }
+
+    return dedupeNormalizedTracks(resolvedTracks);
+  } catch {
+    // Graceful fallback if RSS fails or is blocked by CORS
+    return [];
+  }
+}
+
+/**
+ * Fetches popular & recent (2024+) songs for a single Trending TikTok FR artist
+ * via `itunes.apple.com/search?country=FR` (with automatic JSONP fallback).
+ */
+async function fetchTrendingArtistRecentTracks(
+  artist: ArtistCatalogEntry
+): Promise<NormalizedTrack[]> {
+  const cacheKey = `tr_artist_${artist.id}`;
+  const cachedMem = memoryCache.get(cacheKey);
+  if (cachedMem) return cachedMem;
+
+  const cachedSession = readSessionCache(cacheKey);
+  if (cachedSession && cachedSession.length > 0) {
+    memoryCache.set(cacheKey, cachedSession);
+    return cachedSession;
+  }
+
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+    artist.name
+  )}&entity=song&attribute=artistTerm&country=FR&limit=30`;
+
+  const rawItems = await fetchItunesRaw(url);
+  const parsed = parseItunesTracksForArtist(rawItems, { ...artist, group: 'B' });
+  const recent = filterRecentTracks(parsed, 2024);
+
+  if (recent.length > 0) {
+    memoryCache.set(cacheKey, recent);
+    writeSessionCache(cacheKey, recent);
+  }
+  return recent;
+}
+
+function buildArtistTracksMap(
+  tracks: NormalizedTrack[]
+): Map<string, NormalizedTrack[]> {
+  const map = new Map<string, NormalizedTrack[]>();
+  for (const track of tracks) {
+    const key = track.mainArtist || track.sourceArtistName;
+    const list = map.get(key) ?? [];
+    list.push(track);
+    map.set(key, list);
+  }
+  return map;
+}
+
+async function loadTrendingTikTokSession(
+  config: GameConfig,
+  onProgress?: (progress: LoadProgress) => void,
+  recentlyPlayedIds: Set<number> = new Set()
+): Promise<LoadedSessionPool> {
+  // 1. Check session cache first so replays & consecutive games load instantly
+  let cachedPool =
+    memoryCache.get(TRENDING_CACHE_KEY) ?? readSessionCache(TRENDING_CACHE_KEY);
+
+  if (cachedPool && cachedPool.length >= Math.max(15, config.trackCount)) {
+    memoryCache.set(TRENDING_CACHE_KEY, cachedPool);
+    const artistTracksMap = buildArtistTracksMap(cachedPool);
+    onProgress?.({
+      loadedArtists: artistTracksMap.size,
+      totalArtists: artistTracksMap.size,
+      currentArtistName: 'Tendances & TikTok FR (cache)',
+      tracksFound: cachedPool.length,
+    });
+    const selectedTracks = selectBalancedTracks(
+      artistTracksMap,
+      config.trackCount,
+      false,
+      recentlyPlayedIds
+    );
+    return {
+      selectedTracks,
+      artistTracksMap,
+      allPoolTracks: cachedPool,
+      artistsLoadedCount: artistTracksMap.size,
+    };
+  }
+
+  // 2. Fetch live Top Charts France RSS first
+  onProgress?.({
+    loadedArtists: 0,
+    totalArtists: 13,
+    currentArtistName: 'Top Charts France (iTunes)',
+    tracksFound: 0,
+  });
+
+  const rssTracks = await fetchTopChartsFrTracks();
+
+  // 3. Complement (and guarantee fallback if RSS failed/blocked) with recent 2024+ hits
+  // from the 28-artist Trending TikTok FR pool via itunes.apple.com/search?country=FR
+  const shuffledTrendingArtists = shuffle(TRENDING_TIKTOK_FR_CATALOG);
+  const artistsTargetCount = rssTracks.length >= 25 ? 12 : 18;
+  const artistsToQuery = shuffledTrendingArtists.slice(
+    0,
+    Math.min(shuffledTrendingArtists.length, artistsTargetCount)
+  );
+  const totalSteps = artistsToQuery.length + 1;
+  let completedSteps = 1;
+
+  const combined: NormalizedTrack[] = [...rssTracks];
+
+  onProgress?.({
+    loadedArtists: completedSteps,
+    totalArtists: totalSteps,
+    currentArtistName:
+      rssTracks.length > 0
+        ? `Top Charts FR (${rssTracks.length} sons)`
+        : 'Tendances TikTok FR',
+    tracksFound: combined.length,
+  });
+
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < artistsToQuery.length; i += BATCH_SIZE) {
+    const batch = artistsToQuery.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (artist) => {
+        try {
+          const tracks = await fetchTrendingArtistRecentTracks(artist);
+          if (tracks.length > 0) {
+            combined.push(...tracks);
+          }
+        } catch {
+          // Continue cleanly if a single artist search fails
+        } finally {
+          completedSteps += 1;
+          onProgress?.({
+            loadedArtists: completedSteps,
+            totalArtists: totalSteps,
+            currentArtistName: artist.name,
+            tracksFound: combined.length,
+          });
+        }
+      })
+    );
+  }
+
+  const dedupedPool = shuffle(dedupeNormalizedTracks(combined));
+
+  if (dedupedPool.length === 0) {
+    throw new Error(
+      'Impossible de charger les pistes Tendances & TikTok FR. Vérifie ta connexion puis réessaie.'
+    );
+  }
+
+  // Cache the merged, deduplicated pool for the whole session
+  memoryCache.set(TRENDING_CACHE_KEY, dedupedPool);
+  writeSessionCache(TRENDING_CACHE_KEY, dedupedPool);
+
+  const artistTracksMap = buildArtistTracksMap(dedupedPool);
+  const selectedTracks = selectBalancedTracks(
+    artistTracksMap,
+    config.trackCount,
+    false,
+    recentlyPlayedIds
+  );
+
+  return {
+    selectedTracks,
+    artistTracksMap,
+    allPoolTracks: dedupedPool,
+    artistsLoadedCount: artistTracksMap.size,
+  };
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -239,6 +455,10 @@ export async function loadTracksForSession(
   onProgress?: (progress: LoadProgress) => void,
   recentlyPlayedIds: Set<number> = new Set()
 ): Promise<LoadedSessionPool> {
+  if (config.filterMode === 'trending') {
+    return loadTrendingTikTokSession(config, onProgress, recentlyPlayedIds);
+  }
+
   const eligible = getEligibleArtists(config.filterMode, config.selectedArtists);
   if (eligible.length === 0) {
     throw new Error('Sélectionne au moins un artiste avant de lancer la partie.');

@@ -1,4 +1,4 @@
-import { ArtistCatalogEntry, QuizPartConfig } from './types';
+import { ArtistCatalogEntry, ArtistFilterMode, QuizPartConfig } from './types';
 
 export const HERO_RAP_FR_IMAGE =
   '/src/assets/images/rap_fr_studio_hero_1798327203891.jpg';
@@ -120,11 +120,66 @@ export const ARTISTS_CATALOG: ArtistCatalogEntry[] = [
   { id: 'himra', name: 'Himra', group: 'B', category: categoryFor('Himra') },
 ];
 
+export const TRENDING_TIKTOK_FR_ARTIST_NAMES: readonly string[] = [
+  'La Mano 1.9',
+  'L2B',
+  'Bouss',
+  'Himra',
+  'Theodora',
+  'Gims',
+  'Keblack',
+  'Tiakola',
+  'Werenoi',
+  'Jungeli',
+  'Aya Nakamura',
+  'SDM',
+  'Gazo',
+  'Nono La Grinta',
+  'Genezio',
+  'Franglish',
+  'Guy2Bezbar',
+  'Favé',
+  'Ven1',
+  'Saïf',
+  'Jul',
+  'Ninho',
+  'Tayc',
+  'Maureen',
+  'Bamby',
+  'Kalash',
+  'Hamza',
+  'PLK',
+];
+
+function slugifyArtistId(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export const TRENDING_TIKTOK_FR_CATALOG: ArtistCatalogEntry[] =
+  TRENDING_TIKTOK_FR_ARTIST_NAMES.map((name) => {
+    const existing = ARTISTS_CATALOG.find((a) => a.name === name);
+    return {
+      id: existing ? existing.id : `trending-${slugifyArtistId(name)}`,
+      name,
+      // Always use Group B dynamic search validation for the special Trending FR pool
+      group: 'B',
+      itunesId: existing?.itunesId,
+      category: existing?.category ?? 'new_wave',
+    };
+  });
+
 export function getEligibleArtists(
-  filterMode: 'all' | 'feats' | 'new_wave' | 'classics' | 'manual',
+  filterMode: ArtistFilterMode,
   selectedArtists: string[]
 ): ArtistCatalogEntry[] {
   switch (filterMode) {
+    case 'trending':
+      return [...TRENDING_TIKTOK_FR_CATALOG];
     case 'new_wave':
       return ARTISTS_CATALOG.filter((a) => a.category === 'new_wave');
     case 'classics':

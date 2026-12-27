@@ -48,15 +48,36 @@ export function buildQcmQuestions(
   const mainCompact = normalizeCompact(track.mainArtist);
   const featCompacts = new Set(track.featuredArtists.map(normalizeCompact));
 
-  // 1. Artist choices (4 choices)
-  const artistDistractors = shuffleArray(
-    catalogNames.filter((name) => {
-      const c = normalizeCompact(name);
-      return c !== mainCompact && !featCompacts.has(c);
-    }),
-    rng
-  ).slice(0, 3);
+  // Prefer artists from the active loaded pool (e.g. Tendances & TikTok FR) so distractors
+  // always feel cohesive with the chosen filter, falling back to ARTISTS_CATALOG if needed.
+  const poolArtistMap = new Map<string, string>();
+  for (const t of allPoolTracks) {
+    const addCandidate = (name: string) => {
+      const compact = normalizeCompact(name);
+      if (!compact || compact === mainCompact || featCompacts.has(compact)) return;
+      if (!poolArtistMap.has(compact)) {
+        poolArtistMap.set(compact, name);
+      }
+    };
+    addCandidate(t.mainArtist);
+    for (const f of t.featuredArtists) {
+      addCandidate(f);
+    }
+  }
 
+  const poolArtistNames = Array.from(poolArtistMap.values());
+  const catalogFallbackNames = catalogNames.filter((name) => {
+    const c = normalizeCompact(name);
+    return c !== mainCompact && !featCompacts.has(c) && !poolArtistMap.has(c);
+  });
+
+  const orderedDistractorPool =
+    poolArtistNames.length >= 3
+      ? [...shuffleArray(poolArtistNames, rng), ...shuffleArray(catalogFallbackNames, rng)]
+      : shuffleArray([...poolArtistNames, ...catalogFallbackNames], rng);
+
+  // 1. Artist choices (4 choices)
+  const artistDistractors = orderedDistractorPool.slice(0, 3);
   const artistChoices = shuffleArray([track.mainArtist, ...artistDistractors], rng);
 
   // 2. Feat choices (4 choices if track has feats)
@@ -64,12 +85,10 @@ export function buildQcmQuestions(
   let featChoices: string[] = [];
 
   if (track.featuredArtists.length > 0) {
-    const featDistractorPool = catalogNames.filter((name) => {
-      const c = normalizeCompact(name);
-      return c !== mainCompact && !featCompacts.has(c);
-    });
-
-    const shuffledPool = shuffleArray(featDistractorPool, rng);
+    const shuffledPool =
+      poolArtistNames.length >= 3
+        ? [...shuffleArray(poolArtistNames, rng), ...shuffleArray(catalogFallbackNames, rng)]
+        : shuffleArray([...poolArtistNames, ...catalogFallbackNames], rng);
     const distractors: string[] = [];
 
     if (track.featuredArtists.length === 1) {

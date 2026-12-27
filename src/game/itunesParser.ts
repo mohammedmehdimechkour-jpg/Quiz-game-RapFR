@@ -239,3 +239,289 @@ export function parseItunesTracksForArtist(
 
   return [...leadTracks, ...guestTracks];
 }
+
+export interface RawRssLink {
+  attributes?: {
+    rel?: string;
+    type?: string;
+    href?: string;
+  };
+}
+
+export interface RawRssEntry {
+  id?: {
+    label?: string;
+    attributes?: {
+      'im:id'?: string;
+    };
+  };
+  'im:name'?: { label?: string };
+  'im:artist'?: { label?: string };
+  'im:collection'?: {
+    'im:name'?: { label?: string };
+  };
+  'im:image'?: Array<{
+    label?: string;
+    attributes?: { height?: string };
+  }>;
+  'im:releaseDate'?: {
+    label?: string;
+  };
+  category?: {
+    attributes?: {
+      term?: string;
+      label?: string;
+    };
+  };
+  link?: RawRssLink | RawRssLink[];
+}
+
+export interface RawRssTopSongsResponse {
+  feed?: {
+    entry?: RawRssEntry[];
+  };
+}
+
+const PREFERRED_TRENDING_GENRE_PATTERNS: RegExp[] = [
+  /hip[\s-]?hop/i,
+  /\brap\b/i,
+  /\bpop\b/i,
+  /r&b|rnb|\bsoul\b/i,
+  /\bafro/i,
+  /french\s*pop/i,
+  /musique\s*fran/i,
+  /vari[eé]t[eé]/i,
+  /\burbain|\burban\b/i,
+  /dancehall|reggaeton|latino|world|musiques?\s+du\s+monde/i,
+];
+
+export function isPreferredTrendingGenre(genre?: string): boolean {
+  if (!genre || !genre.trim()) return true;
+  return PREFERRED_TRENDING_GENRE_PATTERNS.some((re) => re.test(genre));
+}
+
+function buildNormalizedTrackFromFields(params: {
+  trackId: number;
+  rawArtistName: string;
+  rawTrackName: string;
+  albumName?: string;
+  previewUrl: string;
+  artworkUrl?: string;
+  releaseDate?: string;
+}): NormalizedTrack | null {
+  const {
+    trackId,
+    rawArtistName,
+    rawTrackName,
+    albumName,
+    previewUrl,
+    artworkUrl,
+    releaseDate,
+  } = params;
+
+  if (!trackId || !rawArtistName.trim() || !rawTrackName.trim()) return null;
+  if (!previewUrl || !/^https?:\/\//i.test(previewUrl)) return null;
+
+  const cleanTitle = cleanTrackTitle(rawTrackName);
+  if (!normalizeCompact(cleanTitle)) return null;
+
+  const artistNameParts = splitArtistList(rawArtistName);
+  const titleFeats = extractTitleFeatures(rawTrackName);
+
+  const mainArtist =
+    artistNameParts.length > 0 ? artistNameParts[0] : rawArtistName.trim();
+  const secondaryFromArtistField =
+    artistNameParts.length > 1 ? artistNameParts.slice(1) : [];
+
+  const featuredArtists = dedupeArtistNames(
+    [...secondaryFromArtistField, ...titleFeats],
+    mainArtist
+  );
+
+  const releaseYear = releaseDate ? releaseDate.slice(0, 4) : undefined;
+
+  return {
+    trackId,
+    sourceArtistName: mainArtist,
+    rawArtistName: rawArtistName.trim(),
+    rawTrackName: rawTrackName.trim(),
+    mainArtist,
+    featuredArtists,
+    cleanTitle,
+    albumName: albumName?.trim() || 'Single',
+    previewUrl,
+    artworkUrl: upgradeArtworkUrl(artworkUrl),
+    releaseYear,
+  };
+}
+
+export interface ParsedRssTopSongs {
+  tracks: NormalizedTrack[];
+  lookupIds: number[];
+}
+
+/**
+ * Parses Apple iTunes FR Top Songs RSS JSON (`topsongs/limit=100/json`).
+ * Prioritizes Hip-Hop/Rap, Pop, R&B, Afrobeats & Musique française and recent releases.
+ * Returns normalized tracks that already carry a valid `audio/x-m4a` enclosure preview,
+ * plus track IDs that can be resolved via `itunes.apple.com/lookup?id=...&country=FR`.
+ */
+export function parseRssTopSongsFeed(
+  feedJson: RawRssTopSongsResponse
+): ParsedRssTopSongs {
+  const entries = feedJson?.feed?.entry;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { tracks: [], lookupIds: [] };
+  }
+
+  const preferredTracks: NormalizedTrack[] = [];
+  const otherTracks: NormalizedTrack[] = [];
+  const preferredLookupIds: number[] = [];
+  const otherLookupIds: number[] = [];
+
+  for (const entry of entries) {
+    const rawId = entry.id?.attributes?.['im:id'];
+    const trackId = rawId ? Number.parseInt(rawId, 10) : NaN;
+    if (!Number.isFinite(trackId) || trackId <= 0) continue;
+
+    const genre =
+      entry.category?.attributes?.term || entry.category?.attributes?.label || '';
+    const isPreferredGenre = isPreferredTrendingGenre(genre);
+
+    const releaseDate = entry['im:releaseDate']?.label;
+    const yearNum = releaseDate ? Number.parseInt(releaseDate.slice(0, 4), 10) : NaN;
+    const isRecent = !Number.isFinite(yearNum) || yearNum >= 2023;
+    const prioritized = isPreferredGenre && isRecent;
+
+    // Extract `audio/x-m4a` preview link if present in RSS entry
+    const links = Array.isArray(entry.link)
+      ? entry.link
+      : entry.link
+        ? [entry.link]
+        : [];
+    const previewLink = links.find(
+      (l) =>
+        l?.attributes?.href &&
+        /^https?:\/\//i.test(l.attributes.href) &&
+        (l.attributes.type === 'audio/x-m4a' ||
+          l.attributes.rel === 'enclosure' ||
+          /\.m4a(?:\?|$)/i.test(l.attributes.href))
+    );
+
+    if (previewLink?.attributes?.href) {
+      const images = entry['im:image'] ?? [];
+      const largestImg =
+        images.length > 0 ? images[images.length - 1]?.label : undefined;
+
+      const normalized = buildNormalizedTrackFromFields({
+        trackId,
+        rawArtistName: entry['im:artist']?.label ?? '',
+        rawTrackName: entry['im:name']?.label ?? '',
+        albumName: entry['im:collection']?.['im:name']?.label,
+        previewUrl: previewLink.attributes.href,
+        artworkUrl: largestImg,
+        releaseDate,
+      });
+
+      if (normalized) {
+        if (prioritized) {
+          preferredTracks.push(normalized);
+        } else if (isPreferredGenre) {
+          otherTracks.push(normalized);
+        }
+        continue;
+      }
+    }
+
+    if (prioritized) {
+      preferredLookupIds.push(trackId);
+    } else if (isPreferredGenre) {
+      otherLookupIds.push(trackId);
+    }
+  }
+
+  const selectedTracks =
+    preferredTracks.length >= 25
+      ? preferredTracks
+      : [...preferredTracks, ...otherTracks];
+  const selectedLookupIds =
+    preferredLookupIds.length >= 25
+      ? preferredLookupIds
+      : [...preferredLookupIds, ...otherLookupIds];
+
+  return {
+    tracks: dedupeNormalizedTracks(selectedTracks),
+    lookupIds: selectedLookupIds,
+  };
+}
+
+/**
+ * Parses raw iTunes Lookup / Search song items without restricting to a single catalog artist
+ * (used for resolving RSS Top Charts IDs).
+ */
+export function parseGenericItunesTracks(
+  items: RawItunesItem[]
+): NormalizedTrack[] {
+  const tracks: NormalizedTrack[] = [];
+  for (const item of items) {
+    if (item.wrapperType !== 'track' || item.kind !== 'song') continue;
+    if (!item.trackId || !item.trackName || !item.artistName || !item.previewUrl) {
+      continue;
+    }
+    const normalized = buildNormalizedTrackFromFields({
+      trackId: item.trackId,
+      rawArtistName: item.artistName,
+      rawTrackName: item.trackName,
+      albumName: item.collectionName,
+      previewUrl: item.previewUrl,
+      artworkUrl: item.artworkUrl100 || item.artworkUrl60,
+      releaseDate: item.releaseDate,
+    });
+    if (normalized) {
+      tracks.push(normalized);
+    }
+  }
+  return dedupeNormalizedTracks(tracks);
+}
+
+/**
+ * Keeps tracks released from `minYear` onward (defaults to 2024 for Trending FR).
+ * Falls back to the full list when an artist has fewer than 2 qualifying recent tracks.
+ */
+export function filterRecentTracks(
+  tracks: NormalizedTrack[],
+  minYear = 2024
+): NormalizedTrack[] {
+  const recent = tracks.filter((t) => {
+    if (!t.releaseYear) return false;
+    const year = Number.parseInt(t.releaseYear, 10);
+    return Number.isFinite(year) && year >= minYear;
+  });
+  return recent.length >= 2 ? recent : recent.length > 0 ? recent : tracks;
+}
+
+/**
+ * Deduplicates normalized tracks by trackId and by normalized (mainArtist + cleanTitle) / cleanTitle.
+ */
+export function dedupeNormalizedTracks(
+  tracks: NormalizedTrack[]
+): NormalizedTrack[] {
+  const seenIds = new Set<number>();
+  const seenTitleKeys = new Set<string>();
+  const out: NormalizedTrack[] = [];
+
+  for (const t of tracks) {
+    if (seenIds.has(t.trackId)) continue;
+    const titleKey = normalizeCompact(t.cleanTitle);
+    const pairKey = `${normalizeCompact(t.mainArtist)}::${titleKey}`;
+    if (!titleKey || seenTitleKeys.has(pairKey) || seenTitleKeys.has(titleKey)) {
+      continue;
+    }
+    seenIds.add(t.trackId);
+    seenTitleKeys.add(pairKey);
+    seenTitleKeys.add(titleKey);
+    out.push(t);
+  }
+  return out;
+}
+

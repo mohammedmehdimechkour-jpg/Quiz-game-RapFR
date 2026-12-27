@@ -5,12 +5,20 @@ import {
   CLASSICS_ARTIST_NAMES,
   NEW_WAVE_ARTIST_NAMES,
   QUIZ_PARTS,
+  TRENDING_TIKTOK_FR_ARTIST_NAMES,
+  TRENDING_TIKTOK_FR_CATALOG,
   getEligibleArtists,
 } from './artists';
 import {
+  RawRssTopSongsResponse,
   cleanTrackTitle,
+  dedupeNormalizedTracks,
+  filterRecentTracks,
+  isPreferredTrendingGenre,
   matchesGroupBArtist,
+  parseGenericItunesTracks,
   parseItunesTracksForArtist,
+  parseRssTopSongsFeed,
   splitArtistList,
 } from './itunesParser';
 import { evaluateFreeGuess, isFuzzyMatch, levenshteinDistance } from './matcher';
@@ -555,3 +563,208 @@ test('Salon host state enforces 6-player cap, idempotent reconnect, and authorit
   assert.equal(committed.leaderboard[0].position, 1);
   assert.equal(committed.leaderboard[1].position, 2);
 });
+
+test('Trending TikTok FR pool has 28 artists and aliases match cleanly', () => {
+  assert.equal(TRENDING_TIKTOK_FR_ARTIST_NAMES.length, 28);
+  assert.equal(TRENDING_TIKTOK_FR_CATALOG.length, 28);
+  assert.equal(getEligibleArtists('trending', []).length, 28);
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Theodora'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Aya Nakamura'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Nono La Grinta'));
+  assert.ok(TRENDING_TIKTOK_FR_ARTIST_NAMES.includes('Jungeli'));
+
+  // Aliases & tolerance for Trending artists
+  assert.equal(isFuzzyMatch('aya', 'Aya Nakamura', true), true);
+  assert.equal(isFuzzyMatch('nono', 'Nono La Grinta', true), true);
+  assert.equal(isFuzzyMatch('theodora', 'Theodora', true), true);
+  assert.equal(isFuzzyMatch('keblack', 'Keblack', true), true);
+});
+
+test('parseRssTopSongsFeed extracts audio/x-m4a previews, collects lookupIds, and prioritizes urban/FR genres', () => {
+  assert.equal(isPreferredTrendingGenre('Hip-Hop/Rap'), true);
+  assert.equal(isPreferredTrendingGenre('Pop'), true);
+  assert.equal(isPreferredTrendingGenre('Afrobeats'), true);
+  assert.equal(isPreferredTrendingGenre('Musique française'), true);
+  assert.equal(isPreferredTrendingGenre('Classical'), false);
+
+  const mockRss: RawRssTopSongsResponse = {
+    feed: {
+      entry: [
+        // 1. Classical genre -> excluded
+        {
+          id: { attributes: { 'im:id': '1000' } },
+          'im:name': { label: 'Symphony No. 5' },
+          'im:artist': { label: 'Beethoven' },
+          'im:releaseDate': { label: '2025-01-01T00:00:00-07:00' },
+          category: { attributes: { term: 'Classical' } },
+          link: {
+            attributes: {
+              rel: 'enclosure',
+              type: 'audio/x-m4a',
+              href: 'https://audio-ssl.itunes.apple.com/symphony.m4a',
+            },
+          },
+        },
+        // 2. Older preferred genre track with m4a preview
+        {
+          id: { attributes: { 'im:id': '2001' } },
+          'im:name': { label: 'Old Hit' },
+          'im:artist': { label: 'Gims' },
+          'im:releaseDate': { label: '2018-05-01T00:00:00-07:00' },
+          category: { attributes: { term: 'Pop' } },
+          link: [
+            {
+              attributes: {
+                rel: 'enclosure',
+                type: 'audio/x-m4a',
+                href: 'https://audio-ssl.itunes.apple.com/oldhit.m4a',
+              },
+            },
+          ],
+        },
+        // 3. Recent Hip-Hop/Rap track with feat & m4a preview (should be prioritized before #2)
+        {
+          id: { attributes: { 'im:id': '2002' } },
+          'im:name': { label: 'Spider (feat. Dystinct)' },
+          'im:artist': { label: 'Gims' },
+          'im:collection': { 'im:name': { label: 'Le Nord se souvient' } },
+          'im:image': [{ label: 'https://is1-ssl.mzstatic.com/image/170x170bb.jpg' }],
+          'im:releaseDate': { label: '2024-06-15T00:00:00-07:00' },
+          category: { attributes: { term: 'Hip-Hop/Rap' } },
+          link: [
+            { attributes: { rel: 'alternate', type: 'text/html', href: 'https://music.apple.com/fr/2002' } },
+            {
+              attributes: {
+                rel: 'enclosure',
+                type: 'audio/x-m4a',
+                href: 'https://audio-ssl.itunes.apple.com/spider.m4a',
+              },
+            },
+          ],
+        },
+        // 4. Recent Afrobeats entry without m4a enclosure -> queued in lookupIds
+        {
+          id: { attributes: { 'im:id': '2003' } },
+          'im:name': { label: 'Petit génie' },
+          'im:artist': { label: 'Jungeli' },
+          'im:releaseDate': { label: '2024-02-10T00:00:00-07:00' },
+          category: { attributes: { term: 'Afrobeats' } },
+          link: [{ attributes: { rel: 'alternate', type: 'text/html', href: 'https://music.apple.com/fr/2003' } }],
+        },
+      ],
+    },
+  };
+
+  const parsed = parseRssTopSongsFeed(mockRss);
+  assert.equal(parsed.tracks.length, 2);
+  // Recent Hip-Hop/Rap track comes first
+  assert.equal(parsed.tracks[0].trackId, 2002);
+  assert.equal(parsed.tracks[0].cleanTitle, 'Spider');
+  assert.equal(parsed.tracks[0].mainArtist, 'Gims');
+  assert.deepEqual(parsed.tracks[0].featuredArtists, ['Dystinct']);
+  assert.equal(parsed.tracks[0].artworkUrl, 'https://is1-ssl.mzstatic.com/image/600x600bb.jpg');
+  // Older preferred genre track comes second
+  assert.equal(parsed.tracks[1].trackId, 2001);
+  // Entry without enclosure is queued for lookup
+  assert.deepEqual(parsed.lookupIds, [2003]);
+});
+
+test('parseGenericItunesTracks, filterRecentTracks, and dedupeNormalizedTracks clean Trending pools', () => {
+  const raw: RawItunesItem[] = [
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 3001,
+      artistName: 'Theodora',
+      trackName: 'KONGOLESE SOUS BBL',
+      collectionName: 'BAD BOY LOVESTORY',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/3001.m4a',
+      artworkUrl100: 'https://is1-ssl.mzstatic.com/image/100x100bb.jpg',
+      releaseDate: '2024-11-01T08:00:00Z',
+    },
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 3002,
+      artistName: 'Theodora',
+      trackName: 'KONGOLESE SOUS BBL [Remix]',
+      collectionName: 'BAD BOY LOVESTORY',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/3002.m4a',
+      releaseDate: '2025-01-10T08:00:00Z',
+    },
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 3003,
+      artistName: 'Theodora',
+      trackName: 'Older Song',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/3003.m4a',
+      releaseDate: '2021-03-01T08:00:00Z',
+    },
+    {
+      wrapperType: 'track',
+      kind: 'song',
+      trackId: 3004,
+      artistName: 'Theodora',
+      trackName: 'New Hit 2025',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/3004.m4a',
+      releaseDate: '2025-02-01T08:00:00Z',
+    },
+  ];
+
+  const generic = parseGenericItunesTracks(raw);
+  // Duplicate remix removed
+  assert.equal(generic.length, 3);
+  const recent = filterRecentTracks(generic, 2024);
+  assert.equal(recent.length, 2);
+  assert.ok(recent.every((t) => Number(t.releaseYear) >= 2024));
+
+  // Fallback when no tracks are >= 2024
+  const onlyOld = dedupeNormalizedTracks([generic[1]]);
+  assert.equal(filterRecentTracks(onlyOld, 2024).length, 1);
+});
+
+test('QCM builder draws artist and title distractors from the Trending pool when >= 6 pool artists exist', () => {
+  const trendingArtists = [
+    'Theodora',
+    'Aya Nakamura',
+    'Jungeli',
+    'Keblack',
+    'Tayc',
+    'Maureen',
+    'Bamby',
+  ];
+  const pool: NormalizedTrack[] = trendingArtists.map((artist, idx) => ({
+    trackId: 9000 + idx,
+    sourceArtistName: artist,
+    rawArtistName: artist,
+    rawTrackName: `Hit ${idx + 1}`,
+    mainArtist: artist,
+    featuredArtists: idx === 0 ? ['Aya Nakamura'] : [],
+    cleanTitle: `Hit ${idx + 1}`,
+    albumName: 'Trending',
+    previewUrl: `https://example.com/${idx}.m4a`,
+    artworkUrl: `https://example.com/${idx}.jpg`,
+    releaseYear: '2025',
+  }));
+
+  const map = new Map<string, NormalizedTrack[]>();
+  for (const t of pool) {
+    map.set(t.mainArtist, [t]);
+  }
+
+  const qcm = buildQcmQuestions(pool[0], map, pool, () => 0.37);
+  assert.equal(qcm.artistChoices.length, 4);
+  assert.ok(qcm.artistChoices.includes('Theodora'));
+  for (const choice of qcm.artistChoices) {
+    assert.ok(
+      trendingArtists.includes(choice),
+      `Expected artist choice "${choice}" to come from the Trending pool`
+    );
+  }
+  assert.equal(qcm.featChoices.length, 4);
+  assert.ok(qcm.featChoices.includes('Aya Nakamura'));
+  assert.equal(qcm.titleChoices.length, 4);
+  assert.ok(qcm.titleChoices.includes('Hit 1'));
+});
+

@@ -21,6 +21,10 @@ export const ARTIST_ALIASES: Record<string, string[]> = {
   Tiakola: ['tiakola', 'tiako'],
   Ninho: ['ninho', 'ni'],
   Jul: ['jul', 'j u l'],
+  'Aya Nakamura': ['aya nakamura', 'aya'],
+  'Nono La Grinta': ['nono la grinta', 'nono'],
+  Keblack: ['keblack', 'ke black'],
+  Theodora: ['theodora', 'théodora'],
 };
 
 export function levenshteinDistance(a: string, b: string): number {
